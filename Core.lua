@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.0.0"
+FG.VERSION = "2.1.0"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -14,6 +14,7 @@ FG.GAMES = {
     DEATHROLL = "DEATHROLL",
     SLOTS     = "SLOTS",
     BATTLE    = "BATTLE",
+    RACE      = "RACE",
 }
 
 FG.GAME_INFO = {
@@ -83,6 +84,17 @@ FG.GAME_INFO = {
         minPlayers = 2,
         houseGame = false,
     },
+    RACE = {
+        id = "RACE",
+        name = "Mount Derby",
+        display = "Mount Derby",
+        short = "Derby",
+        tagline = "Name & race 3D mounts",
+        icon = "Interface\\Icons\\Ability_Mount_RidingHorse",
+        desc = "Pick your 3D mount, give it a funny name, and race across the track! First across the finish line wins the pot.",
+        minPlayers = 2,
+        houseGame = false,
+    },
 }
 
 FG.ICONS = {
@@ -130,6 +142,8 @@ function FG:PlaySound(key)
         BATTLE_HIT   = SK.PUT_DOWN_SMALL_CHAIN or SK.IG_PVP_UPDATE or 847,
         BATTLE_CRIT  = SK.RAID_WARNING or 8959,
         BATTLE_PARRY = SK.UI_BAG_SORTING_01 or 1184,
+        RACE_SURGE   = SK.IG_ABILITY_PAGE_TURN or 836,
+        RACE_STUMBLE = SK.UI_BAG_SORTING_01 or 1184,
         WIN          = SK.IG_QUEST_COMPLETE or 878,
         JACKPOT      = SK.LEVELUP or 888,
         LOSE         = SK.IG_QUEST_FAILED or 846,
@@ -141,7 +155,7 @@ function FG:PlaySound(key)
     end
 end
 
-FG.GAME_ORDER = { "BLACKJACK", "POKER", "DICE", "DEATHROLL", "SLOTS", "BATTLE" }
+FG.GAME_ORDER = { "BLACKJACK", "POKER", "DICE", "DEATHROLL", "SLOTS", "BATTLE", "RACE" }
 
 -- Session phases
 FG.PHASE = {

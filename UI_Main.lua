@@ -13,6 +13,7 @@ local BANK_JRN_VISIBLE = 6
 
 local ANIM_STAND      = 0
 local ANIM_DEATH      = 1
+local ANIM_RUN        = 5
 local ANIM_DEAD       = 6
 local ANIM_WOUND      = 9
 local ANIM_CRIT       = 10
@@ -40,6 +41,7 @@ function UI:Init()
     self.slotAnimTicker = nil
     self.slotDisplayReels = { 1, 6, 3 }
     self.battleAnimTicker = nil
+    self.raceAnimTicker = nil
     self.diceAnimTicker = nil
     self.epicAnimTicker = nil
     self.rosterOffset = 0
@@ -57,6 +59,7 @@ function UI:Init()
     FG:RegisterCallback("SLOTS_SPUN", function(playerName) self:PlaySlotAnimation(playerName) end)
     FG:RegisterCallback("DICE_ROLLED", function(playerName, rollVal, maxVal) self:PlayDiceAnimation(playerName, rollVal, maxVal) end)
     FG:RegisterCallback("BATTLE_STARTED", function(battle) self:PlayBattleAnimation(battle) end)
+    FG:RegisterCallback("RACE_STARTED", function(race) self:PlayRaceAnimation(race) end)
     FG:RegisterCallback("ROUND_SETTLED", function(st)
         local isParticipant = FG.Games and (FG.Games:IsHost() or FG.Games:GetMyPlayerEntry() ~= nil)
         local inCombat = InCombatLockdown and InCombatLockdown()
@@ -454,16 +457,22 @@ function UI:BuildSetupPanel(parent)
     helper:SetPoint("TOPRIGHT", p, "TOPRIGHT", -16, -11)
     helper:SetText("Anyone in your group can host — tables sync automatically.")
 
-    -- 3x2 Game Cards (208 x 68, gap 8)
+    -- Balanced 7-Game Grid (Row 1: 4 cards x 154px = 640px | Row 2: 3 cards x 208px = 640px)
     self.setupGameCards = {}
     for idx, gid in ipairs(FG.GAME_ORDER) do
         local info = FG.GAME_INFO[gid]
-        local col = (idx - 1) % 3
-        local row = math.floor((idx - 1) / 3)
+        local isRow1 = (idx <= 4)
+        local col = isRow1 and (idx - 1) or (idx - 5)
+        local row = isRow1 and 0 or 1
+        local cardW = isRow1 and 154 or 208
+        local stepX = cardW + 8
+        local icSz = isRow1 and 34 or 40
+        local txtX = isRow1 and 50 or 62
+        local txtW = cardW - txtX - 8
 
         local card = CreateFrame("Button", nil, p)
-        card:SetSize(208, 68)
-        card:SetPoint("TOPLEFT", p, "TOPLEFT", 16 + col * 216, -34 - row * 76)
+        card:SetSize(cardW, 68)
+        card:SetPoint("TOPLEFT", p, "TOPLEFT", 16 + col * stepX, -34 - row * 76)
 
         local fill = T:Fill(card, T.C.bg2, "BACKGROUND", -5, 1)
         local bdr = T:Border(card, T.C.line2, 1, 1)
@@ -479,10 +488,10 @@ function UI:BuildSetupPanel(parent)
         selBar:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 1)
         selBar:Hide()
 
-        -- 40x40 Icon frame
+        -- Icon frame
         local icBox = CreateFrame("Frame", nil, card)
-        icBox:SetSize(40, 40)
-        icBox:SetPoint("LEFT", card, "LEFT", 12, 0)
+        icBox:SetSize(icSz, icSz)
+        icBox:SetPoint("LEFT", card, "LEFT", isRow1 and 10 or 12, 0)
         icBox:EnableMouse(false)
         T:Fill(icBox, T.C.inset, "BACKGROUND", -4, 1)
         T:Border(icBox, { 1, 1, 1, 0.14 }, 1, 1)
@@ -497,16 +506,16 @@ function UI:BuildSetupPanel(parent)
         tag:SetFontObject(T.F.label)
         local tagCol = info.houseGame and T.C.goldText or T.C.azureText
         tag:SetTextColor(tagCol[1], tagCol[2], tagCol[3], 1)
-        tag:SetPoint("TOPLEFT", card, "TOPLEFT", 62, -10)
-        tag:SetWidth(136)
+        tag:SetPoint("TOPLEFT", card, "TOPLEFT", txtX, -10)
+        tag:SetWidth(txtW)
         tag:SetJustifyH("LEFT")
         tag:SetWordWrap(false)
         tag:SetText(info.houseGame and "VS HOUSE" or "PVP")
 
         local title = card:CreateFontString(nil, "OVERLAY")
         title:SetFontObject(T.F.h2)
-        title:SetPoint("TOPLEFT", card, "TOPLEFT", 62, -24)
-        title:SetWidth(136)
+        title:SetPoint("TOPLEFT", card, "TOPLEFT", txtX, -24)
+        title:SetWidth(txtW)
         title:SetJustifyH("LEFT")
         title:SetWordWrap(false)
         title:SetText(info.display or info.name)
@@ -514,8 +523,8 @@ function UI:BuildSetupPanel(parent)
         local sub = card:CreateFontString(nil, "OVERLAY")
         sub:SetFontObject(T.F.small)
         sub:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
-        sub:SetPoint("TOPLEFT", card, "TOPLEFT", 62, -43)
-        sub:SetWidth(136)
+        sub:SetPoint("TOPLEFT", card, "TOPLEFT", txtX, -43)
+        sub:SetWidth(txtW)
         sub:SetJustifyH("LEFT")
         sub:SetWordWrap(false)
         sub:SetText(info.tagline or "")
@@ -1100,6 +1109,7 @@ function UI:BuildStageCard(parent)
     self:BuildStageDice(inner)
     self:BuildStageSlots(inner)
     self:BuildStageBattle(inner)
+    self:BuildStageRace(inner)
 
     card:Hide()
 end
@@ -1613,6 +1623,187 @@ function UI:BuildStageLobby(parent)
     bFoot:SetWordWrap(false)
     bFoot:SetText("Click a fighter · Winners split pot")
     self.battleLobbyFoot = bFoot
+
+    -- Mount Derby Lobby Container (Your 3D Stable + Name Your Mount + 8-Mount Picker!)
+    local rLob = CreateFrame("Frame", nil, p)
+    rLob:SetSize(STAGE_W, 198)
+    rLob:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -38)
+    rLob:Hide()
+    self.lobbyRace = rLob
+
+    -- Left Stable Card (306 x 196): Live 3D Mount Preview + Custom Mount Name Input
+    local stCard = CreateFrame("Frame", nil, rLob)
+    stCard:SetSize(306, 196)
+    stCard:SetPoint("TOPLEFT", rLob, "TOPLEFT", 0, 0)
+    T:Fill(stCard, { 0.03, 0.05, 0.05, 0.80 }, "BACKGROUND", -6, 1)
+    local stGlow = stCard:CreateTexture(nil, "BACKGROUND", nil, -5)
+    stGlow:SetPoint("TOPLEFT", stCard, "TOPLEFT", 1, -1)
+    stGlow:SetPoint("BOTTOMRIGHT", stCard, "BOTTOMRIGHT", -1, 44)
+    T:Gradient(stGlow, "VERTICAL", { T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.05 }, { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.14 })
+    local stFloor = stCard:CreateTexture(nil, "BACKGROUND", nil, -4)
+    stFloor:SetSize(220, 20)
+    stFloor:SetPoint("BOTTOM", stCard, "BOTTOM", 0, 48)
+    stFloor:SetTexture("Interface\\Buttons\\WHITE8X8")
+    stFloor:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.14)
+    T:Circle(stFloor)
+    T:Border(stCard, T.C.line2, 1, 1)
+
+    local rMdl = CreateFrame("PlayerModel", nil, stCard)
+    rMdl:SetSize(296, 152)
+    rMdl:SetPoint("TOP", stCard, "TOP", 0, -2)
+    rMdl:EnableMouse(false)
+    self.lobbyRaceModel = rMdl
+
+    local rFb = stCard:CreateTexture(nil, "ARTWORK")
+    rFb:SetSize(56, 56)
+    rFb:SetPoint("CENTER", rMdl, "CENTER", 0, 0)
+    rFb:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    rFb:Hide()
+    self.lobbyRaceFallback = rFb
+
+    local rOv = CreateFrame("Frame", nil, stCard)
+    rOv:SetAllPoints()
+    rOv:EnableMouse(false)
+    rOv:SetFrameLevel(rMdl:GetFrameLevel() + 6)
+
+    local rStLbl = rOv:CreateFontString(nil, "OVERLAY")
+    rStLbl:SetFontObject(T.F.label)
+    rStLbl:SetPoint("TOPLEFT", rOv, "TOPLEFT", 10, -8)
+    rStLbl:SetText("YOUR MOUNT")
+
+    local rMountChip = T:Chip(rOv, "Swift Palomino", "gold", { height = 18, rawCase = true })
+    rMountChip:SetPoint("TOPRIGHT", rOv, "TOPRIGHT", -8, -6)
+    self.lobbyRaceSpeciesChip = rMountChip
+
+    local rNamePreview = rOv:CreateFontString(nil, "OVERLAY")
+    rNamePreview:SetFontObject(T.F.h2o)
+    rNamePreview:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+    rNamePreview:SetPoint("BOTTOM", rOv, "BOTTOM", 0, 46)
+    rNamePreview:SetWidth(286)
+    rNamePreview:SetJustifyH("CENTER")
+    rNamePreview:SetWordWrap(false)
+    self.lobbyRaceNamePreview = rNamePreview
+
+    -- Bottom Name Input Bar inside Stable Card (frameLevel above model!)
+    local nameBar = CreateFrame("Frame", nil, stCard)
+    nameBar:SetSize(292, 34)
+    nameBar:SetPoint("BOTTOM", stCard, "BOTTOM", 0, 6)
+    nameBar:SetFrameLevel(rMdl:GetFrameLevel() + 8)
+
+    local function CommitMountConfig(forceMountId, forceName)
+        local me = FG.Games:GetMyPlayerEntry()
+        local mid = forceMountId or (me and me.mountId) or tonumber(FG:GetSetting("raceMountId", 1)) or 1
+        local txt = forceName or (self.raceNameInput and self.raceNameInput:GetText()) or ""
+        FG.Games:RequestSetMount(mid, txt)
+    end
+
+    local nameInp = T:Input(nameBar, 188, 28, {
+        placeholder = "Name your mount...",
+        tooltip     = "Mount Name",
+        tooltipBody = "Give your mount a funny name (up to 20 characters). Press Enter or click Save!",
+        onCommit    = function(txt)
+            FG:PlaySound("CLICK")
+            CommitMountConfig(nil, txt)
+        end,
+    })
+    if nameInp.box and nameInp.box.SetMaxLetters then nameInp.box:SetMaxLetters(20) end
+    nameInp:SetPoint("LEFT", nameBar, "LEFT", 0, 0)
+    self.raceNameInput = nameInp
+
+    local randBtn = T:Button(nameBar, "secondary", "S", "", { width = 30, height = 28, icon = FG.ICONS.DICE })
+    randBtn:SetPoint("LEFT", nameInp, "RIGHT", 6, 0)
+    randBtn:SetScript("OnClick", function()
+        FG:PlaySound("DICE_TICK")
+        local funny = FG.Games:PickRandomFunnyMountName(nameInp:GetText())
+        nameInp:SetText(funny)
+        CommitMountConfig(nil, funny)
+    end)
+    randBtn:SetTooltip("Random Funny Name", "Roll a hilarious derby horse name!")
+    self.raceRandNameBtn = randBtn
+
+    local saveNameBtn = T:Button(nameBar, "gold", "S", "Save", { width = 62, height = 28 })
+    saveNameBtn:SetPoint("LEFT", randBtn, "RIGHT", 6, 0)
+    saveNameBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        if nameInp.ClearFocus then nameInp:ClearFocus() end
+        CommitMountConfig(nil, nameInp:GetText())
+    end)
+    self.raceSaveNameBtn = saveNameBtn
+
+    -- Right Panel (322 x 196): 8-Mount Grid (4x2) + Host Rake
+    local rPickCard = T:Card(rLob, { bg = T.C.bg2, border = T.C.line1, eyebrow = "CHOOSE YOUR MOUNT", pad = 10 })
+    rPickCard:SetSize(322, 196)
+    rPickCard:SetPoint("TOPRIGHT", rLob, "TOPRIGHT", 0, 0)
+
+    self.raceMountTiles = {}
+    for idx = 1, #FG.Games.RACE_MOUNTS do
+        local mt = FG.Games.RACE_MOUNTS[idx]
+        local col = (idx - 1) % 4
+        local row = math.floor((idx - 1) / 4)
+
+        local tile = CreateFrame("Button", nil, rPickCard)
+        tile:SetSize(72, 58)
+        tile:SetPoint("TOPLEFT", rPickCard, "TOPLEFT", 10 + col * 76, -28 - row * 64)
+        tile._bg = T:Fill(tile, T.C.inset, "BACKGROUND", -4, 1)
+        tile._border = T:Border(tile, T.C.line2, 1, 1)
+        tile._glow = T:Glow(tile, T.C.emerald, 2, 0.28)
+        tile._mountId = mt.id
+
+        local ic = tile:CreateTexture(nil, "ARTWORK")
+        ic:SetSize(28, 28)
+        ic:SetPoint("TOP", tile, "TOP", 0, -7)
+        ic:SetTexture(mt.icon)
+        ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+        local lbl = tile:CreateFontString(nil, "OVERLAY")
+        lbl:SetFontObject(T.F.small)
+        lbl:SetPoint("BOTTOM", tile, "BOTTOM", 0, 5)
+        lbl:SetWidth(68)
+        lbl:SetJustifyH("CENTER")
+        lbl:SetWordWrap(false)
+        lbl:SetText(mt.short)
+        tile.lbl = lbl
+
+        tile:SetScript("OnEnter", function(selfT)
+            if not selfT._selected then
+                selfT._border:SetColor({ mt.rgb[1], mt.rgb[2], mt.rgb[3], 0.85 })
+                selfT._bg:SetVertexColor(T.C.bg3[1], T.C.bg3[2], T.C.bg3[3], 1)
+            end
+        end)
+        tile:SetScript("OnLeave", function(selfT)
+            if not selfT._selected then
+                selfT._border:SetColor(T.C.line2)
+                selfT._bg:SetVertexColor(T.C.inset[1], T.C.inset[2], T.C.inset[3], 1)
+            end
+        end)
+        tile:SetScript("OnClick", function()
+            FG:PlaySound("CLICK")
+            CommitMountConfig(mt.id, nameInp:GetText())
+        end)
+        T:AttachTooltip(tile, mt.name, "Click to ride " .. mt.name .. " in the Mount Derby! All mounts have equal winning odds.", "ANCHOR_TOP")
+        self.raceMountTiles[idx] = tile
+    end
+
+    local rRakeLbl = rPickCard:CreateFontString(nil, "OVERLAY")
+    rRakeLbl:SetFontObject(T.F.label)
+    rRakeLbl:SetPoint("BOTTOMLEFT", rPickCard, "BOTTOMLEFT", 12, 14)
+    rRakeLbl:SetText("HOUSE RAKE")
+    self.raceRakeLbl = rRakeLbl
+
+    local rRakeSeg = T:Segmented(rPickCard, 126, 22, {
+        { id = 0, label = "0%" },
+        { id = 2, label = "2%" },
+        { id = 5, label = "5%" },
+    }, function(val) FG.Games:SetLobbyOption("pvpRakePct", val) end, { gold = true, font = T.F.label })
+    rRakeSeg:SetPoint("BOTTOMRIGHT", rPickCard, "BOTTOMRIGHT", -10, 10)
+    self.raceRakeSeg = rRakeSeg
+
+    local rPlayerFoot = rPickCard:CreateFontString(nil, "OVERLAY")
+    rPlayerFoot:SetFontObject(T.F.small)
+    rPlayerFoot:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+    rPlayerFoot:SetPoint("BOTTOM", rPickCard, "BOTTOM", 0, 13)
+    rPlayerFoot:SetText("All mounts race at equal odds · 1st place takes pot!")
+    self.raceLobbyFoot = rPlayerFoot
 
     p:Hide()
 end
@@ -2392,6 +2583,169 @@ function UI:BuildStageBattle(parent)
 end
 
 ---------------------------------------------------------------------
+-- Stage 3G: 3D Mount Derby Race Track Stage
+---------------------------------------------------------------------
+function UI:BuildStageRace(parent)
+    local T = FG.Theme
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+    self.stageRace = p
+
+    -- Unified 3D Racetrack Canvas (640 x 198)
+    local track = CreateFrame("Frame", nil, p)
+    track:SetSize(STAGE_W, 198)
+    track:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+    T:Fill(track, { 0.03, 0.07, 0.05, 0.88 }, "BACKGROUND", -6, 1)
+
+    local turfGrad = track:CreateTexture(nil, "BACKGROUND", nil, -5)
+    turfGrad:SetPoint("TOPLEFT", track, "TOPLEFT", 1, -1)
+    turfGrad:SetPoint("BOTTOMRIGHT", track, "BOTTOMRIGHT", -1, 1)
+    T:Gradient(turfGrad, "HORIZONTAL", { 0.05, 0.14, 0.08, 0.36 }, { 0.12, 0.09, 0.04, 0.28 })
+
+    -- Start Gate Line (x = 58) & Mid-Track Marker (x = 315)
+    local startLine = track:CreateTexture(nil, "BACKGROUND", nil, -3)
+    startLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    startLine:SetPoint("TOPLEFT", track, "TOPLEFT", 58, -2)
+    startLine:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 58, 2)
+    startLine:SetWidth(2)
+    startLine:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.35)
+
+    local midLine = track:CreateTexture(nil, "BACKGROUND", nil, -3)
+    midLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    midLine:SetPoint("TOPLEFT", track, "TOPLEFT", 318, -2)
+    midLine:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 318, 2)
+    midLine:SetWidth(1)
+    midLine:SetVertexColor(1, 1, 1, 0.08)
+
+    -- Checkered Finish Line (x = 574..586, crisp alternating white & obsidian squares!)
+    for r = 0, 23 do
+        for c = 0, 1 do
+            local sq = track:CreateTexture(nil, "BACKGROUND", nil, -2)
+            sq:SetSize(6, 8)
+            sq:SetPoint("TOPLEFT", track, "TOPLEFT", 574 + c * 6, -3 - r * 8)
+            sq:SetTexture("Interface\\Buttons\\WHITE8X8")
+            local isWhite = ((r + c) % 2 == 0)
+            if isWhite then
+                sq:SetVertexColor(0.95, 0.96, 0.98, 0.78)
+            else
+                sq:SetVertexColor(0.05, 0.06, 0.08, 0.85)
+            end
+        end
+    end
+
+    track._border = T:Border(track, T.C.line2, 1, 1)
+    track._glow = T:Glow(track, T.C.gold, 3, 0.32)
+    self.raceTrack = track
+
+    local MAX_LANES = 6
+    local baseMdlLvl = track:GetFrameLevel() + 2
+    self.raceLanes = {}
+
+    -- Create ALL 6 3D PlayerModel mounts FIRST (BEFORE raceOverlay so labels/badges always draw on top!)
+    for i = 1, MAX_LANES do
+        local lane = { idx = i }
+
+        local band = track:CreateTexture(nil, "BACKGROUND", nil, -4)
+        band:SetTexture("Interface\\Buttons\\WHITE8X8")
+        band:SetVertexColor(1, 1, 1, (i % 2 == 0) and 0.035 or 0.01)
+        band:Hide()
+        lane.band = band
+
+        local div = track:CreateTexture(nil, "BACKGROUND", nil, -3)
+        div:SetTexture("Interface\\Buttons\\WHITE8X8")
+        div:SetHeight(1)
+        div:SetVertexColor(1, 1, 1, 0.07)
+        div:Hide()
+        lane.div = div
+
+        local rail = track:CreateTexture(nil, "ARTWORK", nil, 0)
+        rail:SetTexture("Interface\\Buttons\\WHITE8X8")
+        rail:SetHeight(2)
+        rail:SetWidth(1)
+        rail:Hide()
+        lane.rail = rail
+
+        local dust = track:CreateTexture(nil, "ARTWORK", nil, 1)
+        dust:SetSize(44, 14)
+        dust:SetTexture("Interface\\Buttons\\WHITE8X8")
+        dust:SetBlendMode("ADD")
+        T:Gradient(dust, "HORIZONTAL", { 1, 0.82, 0.25, 0 }, { 1, 0.85, 0.30, 0.55 })
+        dust:Hide()
+        lane.dust = dust
+
+        -- Large overlapping 3D viewport (126 x 96) so big mounts never clip into a square!
+        local mdl = CreateFrame("PlayerModel", nil, track)
+        mdl:SetSize(126, 96)
+        mdl:SetFrameLevel(baseMdlLvl + i)
+        mdl:EnableMouse(false)
+        mdl:Hide()
+        lane.model = mdl
+
+        local fb = track:CreateTexture(nil, "ARTWORK")
+        fb:SetSize(24, 24)
+        fb:SetPoint("CENTER", mdl, "CENTER", 0, 0)
+        fb:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+        fb:Hide()
+        lane.fallbackIcon = fb
+
+        self.raceLanes[i] = lane
+    end
+
+    -- Dedicated Top-Most Overlay created AFTER all 6 PlayerModels!
+    local ov = CreateFrame("Frame", nil, track)
+    ov:SetAllPoints()
+    ov:EnableMouse(false)
+    ov:SetFrameLevel(baseMdlLvl + 20)
+    self.raceOverlay = ov
+
+    local finLbl = T:Chip(ov, "FINISH", "gold", { height = 16 })
+    finLbl:SetPoint("TOPRIGHT", ov, "TOPRIGHT", -8, -4)
+    self.raceFinishChip = finLbl
+
+    for i = 1, MAX_LANES do
+        local lane = self.raceLanes[i]
+
+        local plate = CreateFrame("Frame", nil, ov)
+        plate:SetSize(166, 20)
+        T:Fill(plate, { 0.04, 0.05, 0.08, 0.78 }, "BACKGROUND", -4, 0)
+        plate._border = T:Border(plate, { 1, 1, 1, 0.14 }, 1, 0)
+        local pTxt = plate:CreateFontString(nil, "OVERLAY")
+        pTxt:SetFontObject(T.F.small)
+        pTxt:SetPoint("LEFT", plate, "LEFT", 6, 0)
+        pTxt:SetPoint("RIGHT", plate, "RIGHT", -6, 0)
+        pTxt:SetJustifyH("LEFT")
+        pTxt:SetWordWrap(false)
+        plate.text = pTxt
+        plate:Hide()
+        lane.plate = plate
+
+        local pop = ov:CreateFontString(nil, "OVERLAY")
+        pop:SetFontObject(T.F.h2o)
+        pop:SetShadowColor(0, 0, 0, 1)
+        pop:SetShadowOffset(2, -2)
+        pop:Hide()
+        lane.popTxt = pop
+    end
+
+    -- Bottom Live Race Announcer Bar (640 x 32)
+    local annBar = CreateFrame("Frame", nil, p)
+    annBar:SetSize(STAGE_W, 32)
+    annBar:SetPoint("BOTTOM", p, "BOTTOM", 0, 0)
+    T:Fill(annBar, { 0, 0, 0, 0.38 }, "BACKGROUND", -5, 1)
+    T:Border(annBar, T.C.line1, 1, 1)
+
+    local annTxt = annBar:CreateFontString(nil, "OVERLAY")
+    annTxt:SetFontObject(T.F.body)
+    annTxt:SetPoint("LEFT", annBar, "LEFT", 12, 0)
+    annTxt:SetPoint("RIGHT", annBar, "RIGHT", -12, 0)
+    annTxt:SetJustifyH("CENTER")
+    annTxt:SetWordWrap(false)
+    self.raceAnnouncerTxt = annTxt
+
+    p:Hide()
+end
+
+---------------------------------------------------------------------
 -- Celebration Overlay (Sleek Obsidian Banner + Particle Physics)
 ---------------------------------------------------------------------
 function UI:BuildCelebrationOverlay(stageCard)
@@ -2979,6 +3333,10 @@ function UI:RefreshActionBar(st)
         elseif st.game == FG.GAMES.BATTLE then
             local m = G:GetBattleMatchup((st.battle and st.battle.matchupId) or st.battleMatchup)
             SetStatus("azure", false, "Duel in progress", m.f1.name .. " vs " .. m.f2.name .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0), T.C.text)
+
+        elseif st.game == FG.GAMES.RACE then
+            local cnt = #(st.players or {})
+            SetStatus("emerald", true, "Mount Derby racing!", cnt .. " mounts on the track · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0), T.C.emeraldText)
         end
 
     -- 3. PAYOUT PHASE
@@ -3223,6 +3581,7 @@ function UI:RefreshSessionRoster(st)
     local gameColLbl = (st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL) and "ROLL"
         or (st.game == FG.GAMES.SLOTS and "REELS")
         or (st.game == FG.GAMES.BATTLE and "SIDE")
+        or (st.game == FG.GAMES.RACE and "MOUNT")
         or "HAND"
 
     self.rosterTable:SetHeaderLabel("player", "PLAYERS · " .. total)
@@ -3307,6 +3666,10 @@ function UI:RefreshSessionRoster(st)
                 local m = G:GetBattleMatchup((st.battle and st.battle.matchupId) or st.battleMatchup)
                 local f = (p.side == 2) and m.f2 or m.f1
                 row.gameTxt:SetText(string.format("|T%s:15:15:0:0:64:64:4:60:4:60|t %s%s|r", f.icon, f.color, f.name))
+            elseif st.game == FG.GAMES.RACE then
+                local mt = G:GetRaceMount(p.mountId)
+                local mName = (p.mountName and p.mountName ~= "") and p.mountName or mt.name
+                row.gameTxt:SetText(string.format("|T%s:15:15:0:0:64:64:4:60:4:60|t %s%s|r", mt.icon, mt.color, mName))
             else
                 row.gameTxt:SetText(T:Hex("muted") .. (p.status or "READY") .. "|r")
             end
@@ -4128,6 +4491,18 @@ function UI:TriggerRoundSettledCelebration(st)
             wStr,
             true
         )
+    elseif st.game == FG.GAMES.RACE and st.race then
+        local wp = st.players and st.players[st.race.winnerIdx or 1]
+        local wmName = (wp and wp.mountName and wp.mountName ~= "") and wp.mountName or "Winner"
+        local wOwner = wp and FG:ShortName(wp.name) or "Winner"
+        local wStr = "\"" .. wmName .. "\" (" .. wOwner .. ") takes " .. potTxt
+        ShowPersonalOutcome(
+            "DERBY WINNER!",
+            "\"" .. wmName .. "\" won " .. FG:FormatMoneyPlain(myNet or 0, true) .. " (" .. potTxt .. " pot)",
+            "OUTRUN AT THE WIRE",
+            wStr,
+            true
+        )
     elseif st.game == FG.GAMES.DICE then
         local winners = {}
         for i = 1, #st.players do
@@ -4938,6 +5313,7 @@ function UI:RefreshStage(st)
     local isDice = (not isLobby and (st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL))
     local isSlots = (not isLobby and st.game == FG.GAMES.SLOTS)
     local isBattle = (not isLobby and st.game == FG.GAMES.BATTLE)
+    local isRace = (not isLobby and st.game == FG.GAMES.RACE)
 
     -- Surface themes on stageCard
     local useFelt = isBJ or isHoldem
@@ -4952,6 +5328,9 @@ function UI:RefreshStage(st)
         self.stageCard._wash:Show()
     elseif isSlots then
         T:Gradient(self.stageCard._wash, "VERTICAL", { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0 }, { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.07 })
+        self.stageCard._wash:Show()
+    elseif isRace then
+        T:Gradient(self.stageCard._wash, "VERTICAL", { T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0 }, { T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.09 })
         self.stageCard._wash:Show()
     else
         self.stageCard._wash:Hide()
@@ -4970,6 +5349,7 @@ function UI:RefreshStage(st)
     self.stageDice:SetShown(isDice)
     self.stageSlots:SetShown(isSlots)
     self.stageBattle:SetShown(isBattle)
+    self.stageRace:SetShown(isRace)
     if not isBattle and (self.battleAnimTicker or self._battleFxTicker or self._battlePendingStart) then
         self._battlePendingStart = false
         self._battleRunId = (self._battleRunId or 0) + 1
@@ -4978,6 +5358,14 @@ function UI:RefreshStage(st)
             self.battleAnimTicker = nil
         end
         self:ResetBattleFX()
+    end
+    if not isRace and (self.raceAnimTicker or self._racePendingStart) then
+        self._racePendingStart = false
+        self._raceRunId = (self._raceRunId or 0) + 1
+        if self.raceAnimTicker and self.raceAnimTicker.Cancel then
+            self.raceAnimTicker:Cancel()
+            self.raceAnimTicker = nil
+        end
     end
 
     if isLobby then
@@ -4992,6 +5380,8 @@ function UI:RefreshStage(st)
         self:RefreshStageSlots(st)
     elseif isBattle then
         self:RefreshStageBattle(st)
+    elseif isRace then
+        self:RefreshStageRace(st)
     end
 end
 
@@ -5006,10 +5396,71 @@ function UI:RefreshStageLobby(st)
     self.lobbyHeader.lockHint:SetShown(isHost)
 
     local isBat = (st.game == FG.GAMES.BATTLE)
-    self.lobbyStd:SetShown(not isBat)
+    local isRace = (st.game == FG.GAMES.RACE)
+    self.lobbyStd:SetShown(not isBat and not isRace)
     self.lobbyBattle:SetShown(isBat)
+    self.lobbyRace:SetShown(isRace)
     if not isBat then
         self._lobbyBattleLoaded = false
+    end
+    if not isRace then
+        self._lobbyRaceLoaded = false
+    end
+
+    if isRace then
+        local me = G:GetMyPlayerEntry()
+        local myMountId = (me and me.mountId) or tonumber(FG:GetSetting("raceMountId", 1)) or 1
+        local mt = G:GetRaceMount(myMountId)
+        local myMountName = (me and me.mountName and me.mountName ~= "") and me.mountName or FG:GetSetting("raceMountName", mt.name)
+        if not myMountName or myMountName == "" then myMountName = mt.name end
+
+        if self._lobbyRaceMountId ~= myMountId or self._lobbyRaceLoaded ~= true then
+            local ok = self:ApplyChampionModel(self.lobbyRaceModel, {
+                displayId = mt.displayId, camScale = mt.camScale, posZ = mt.posZ,
+                icon = mt.icon, idleAnim = ANIM_STAND,
+            }, 0.65, self.lobbyRaceFallback)
+            self._lobbyRaceMountId = myMountId
+            self._lobbyRaceLoaded = ok
+        end
+
+        self.lobbyRaceSpeciesChip:SetText(mt.name)
+        self.lobbyRaceNamePreview:SetText("\"" .. myMountName .. "\"")
+
+        local focused = self.raceNameInput and self.raceNameInput.box and self.raceNameInput.box.HasFocus and self.raceNameInput.box:HasFocus()
+        if not focused and self.raceNameInput and self.raceNameInput:GetText() ~= myMountName then
+            self.raceNameInput:SetText(myMountName)
+        end
+
+        for i = 1, #self.raceMountTiles do
+            local tile = self.raceMountTiles[i]
+            local mInfo = G:GetRaceMount(tile._mountId)
+            local sel = (tile._mountId == myMountId)
+            tile._selected = sel
+            if sel then
+                tile._border:SetColor(T.C.emerald)
+                tile._border:SetThickness(2)
+                tile._bg:SetVertexColor(T.C.emerald[1] * 0.14 + T.C.bg2[1] * 0.86, T.C.emerald[2] * 0.14 + T.C.bg2[2] * 0.86, T.C.emerald[3] * 0.14 + T.C.bg2[3] * 0.86, 1)
+                tile._glow:Show(false)
+                tile.lbl:SetTextColor(T.C.emeraldText[1], T.C.emeraldText[2], T.C.emeraldText[3], 1)
+            else
+                tile._border:SetColor(T.C.line2)
+                tile._border:SetThickness(1)
+                tile._bg:SetVertexColor(T.C.inset[1], T.C.inset[2], T.C.inset[3], 1)
+                tile._glow:Hide()
+                tile.lbl:SetTextColor(mInfo.rgb[1], mInfo.rgb[2], mInfo.rgb[3], 0.92)
+            end
+        end
+
+        self.raceRakeLbl:SetShown(isHost)
+        self.raceRakeSeg:SetShown(isHost)
+        self.raceLobbyFoot:SetShown(not isHost)
+        if isHost then
+            self.raceRakeSeg:SetSelected(st.pvpRakePct or 0)
+        else
+            local rk = st.pvpRakePct or 0
+            self.raceLobbyFoot:SetText(rk > 0 and ("Equal odds · 1st takes pot (" .. rk .. "% rake)") or "All mounts race at equal odds · 1st place takes pot!")
+        end
+        return
     end
 
     if isBat then
@@ -5602,5 +6053,341 @@ function UI:RefreshStageBattle(st)
         self:RenderBattleFrame(mid, last.hp1, last.hp2, FG.Theme:Hex("emerald") .. wf.name .. " wins the duel!|r", b.winnerSide, "", "", "FINAL", true)
     else
         self:RenderBattleFrame(mid, 100, 100, "Champions entering the arena...", nil, "", "", "DUEL", true)
+    end
+end
+
+---------------------------------------------------------------------
+-- Mount Derby 3D Race Engine & Smooth Gallop Renderer
+---------------------------------------------------------------------
+function UI:SyncRaceLayers()
+    if not self.raceTrack then return end
+    local base = self.raceTrack:GetFrameLevel() or 1
+    for i = 1, #(self.raceLanes or {}) do
+        local ln = self.raceLanes[i]
+        if ln and ln.model then ln.model:SetFrameLevel(base + 1 + i) end
+    end
+    if self.raceOverlay then self.raceOverlay:SetFrameLevel(base + 22) end
+end
+
+function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTexts)
+    local T = FG.Theme
+    local G = FG.Games
+    if not self.raceTrack or not self.raceLanes then return end
+    local count = math.min(#self.raceLanes, #(players or {}))
+    if count < 1 then return end
+
+    self:SyncRaceLayers()
+    local laneH = math.floor(192 / count)
+    local startX = 62
+    local finishX = 562
+    local spanX = finishX - startX
+
+    -- Live leaderboard rank order
+    local ranks = {}
+    for i = 1, count do
+        local sc = (progressList and progressList[i]) or 0
+        if winnerIdx and i == winnerIdx then sc = 1000 end
+        table.insert(ranks, { idx = i, sc = sc })
+    end
+    table.sort(ranks, function(a, b) return a.sc > b.sc end)
+    local rankOf = {}
+    for pos, r in ipairs(ranks) do rankOf[r.idx] = pos end
+
+    for i = 1, #self.raceLanes do
+        local lane = self.raceLanes[i]
+        if i <= count then
+            local p = players[i]
+            local mt = G:GetRaceMount(p.mountId)
+            local mName = (p.mountName and p.mountName ~= "") and p.mountName or mt.name
+            local topY = -3 - (i - 1) * laneH
+            local midY = topY - math.floor(laneH / 2)
+            local pct = math.max(0, math.min(100, (progressList and progressList[i]) or 0))
+            local mx = startX + math.floor((pct / 100) * spanX)
+            local isWin = (winnerIdx == i)
+            local isMe = FG:IsMe(p.name)
+
+            lane.band:ClearAllPoints()
+            lane.band:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", 1, topY)
+            lane.band:SetPoint("TOPRIGHT", self.raceTrack, "TOPRIGHT", -1, topY)
+            lane.band:SetHeight(laneH)
+            if isWin then
+                lane.band:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.14)
+            elseif isMe then
+                lane.band:SetVertexColor(T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.08)
+            else
+                lane.band:SetVertexColor(1, 1, 1, (i % 2 == 0) and 0.04 or 0.01)
+            end
+            lane.band:Show()
+
+            if i < count then
+                lane.div:ClearAllPoints()
+                lane.div:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", 2, topY - laneH)
+                lane.div:SetPoint("TOPRIGHT", self.raceTrack, "TOPRIGHT", -2, topY - laneH)
+                lane.div:Show()
+            else
+                lane.div:Hide()
+            end
+
+            lane.rail:ClearAllPoints()
+            lane.rail:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", startX, topY - laneH + 3)
+            lane.rail:SetWidth(math.max(2, mx - startX))
+            lane.rail:SetVertexColor(mt.rgb[1], mt.rgb[2], mt.rgb[3], isWin and 0.95 or 0.60)
+            lane.rail:Show()
+
+            -- Position 3D Mount Model smoothly along the lane!
+            local mdlH = math.min(96, math.max(58, laneH + 32))
+            local mdlW = math.floor(mdlH * 1.32)
+            lane.model:SetSize(mdlW, mdlH)
+            lane.model:ClearAllPoints()
+            lane.model:SetPoint("CENTER", self.raceTrack, "TOPLEFT", mx, midY + 4)
+            lane.model:Show()
+
+            -- Lane Nameplate on top-most overlay (LEFT side of lane, never collides with others!)
+            local rk = rankOf[i] or i
+            local rkCol = (rk == 1) and T:Hex("gold") or T:Hex("muted")
+            local nameCol = isWin and T:Hex("gold") or (isMe and T:Hex("emerald") or mt.color)
+            lane.plate:ClearAllPoints()
+            lane.plate:SetPoint("LEFT", self.raceOverlay, "TOPLEFT", 6, midY)
+            lane.plate._border:SetColor(isWin and T.C.gold or (isMe and T.C.emerald or { mt.rgb[1], mt.rgb[2], mt.rgb[3], 0.35 }))
+            lane.plate.text:SetText(string.format("%s#%d|r %s%s|r %s· %s|r", rkCol, rk, nameCol, mName, T:Hex("muted"), FG:ShortName(p.name)))
+            lane.plate:Show()
+
+            -- Surge speed-streak & floating pop right beside mount
+            local evTxt = eventTexts and eventTexts[i] or nil
+            if evTxt and evTxt ~= "" then
+                lane.popTxt:ClearAllPoints()
+                lane.popTxt:SetPoint("BOTTOM", self.raceOverlay, "TOPLEFT", math.min(548, mx), midY + 12)
+                lane.popTxt:SetText(evTxt)
+                lane.popTxt:Show()
+                if evTxt:find("TURBO", 1, true) or evTxt:find("NITRO", 1, true) or evTxt:find("SPRINT", 1, true) then
+                    lane.dust:ClearAllPoints()
+                    lane.dust:SetPoint("RIGHT", self.raceTrack, "TOPLEFT", mx - 18, midY)
+                    lane.dust:Show()
+                else
+                    lane.dust:Hide()
+                end
+            else
+                lane.popTxt:Hide()
+                lane.dust:Hide()
+            end
+        else
+            lane.band:Hide()
+            lane.div:Hide()
+            lane.rail:Hide()
+            lane.dust:Hide()
+            lane.model:Hide()
+            lane.fallbackIcon:Hide()
+            lane.plate:Hide()
+            lane.popTxt:Hide()
+        end
+    end
+
+    if winnerIdx then
+        self.raceTrack._border:SetColor(T.C.emerald)
+        self.raceTrack._glow:SetColor(T.C.emerald)
+        self.raceTrack._glow:Show(false)
+    else
+        self.raceTrack._border:SetColor(T.C.line2)
+        self.raceTrack._glow:Hide()
+    end
+end
+
+function UI:LoadRaceModels(players, animId)
+    local G = FG.Games
+    local count = math.min(#(self.raceLanes or {}), #(players or {}))
+    local allOk = (count > 0)
+    for i = 1, count do
+        local p = players[i]
+        local mt = G:GetRaceMount(p.mountId)
+        local lane = self.raceLanes[i]
+        if lane and lane.model then
+            lane.model:Show()
+            local ok = self:ApplyChampionModel(lane.model, {
+                displayId = mt.displayId,
+                camScale = (mt.camScale or 1.04) + 0.14,
+                posZ = mt.posZ or -0.05,
+                icon = mt.icon,
+                idleAnim = animId or ANIM_STAND,
+            }, math.pi / 2, lane.fallbackIcon)
+            if not ok then allOk = false end
+        end
+    end
+    return allOk
+end
+
+function UI:PlayRaceAnimation(race)
+    local T = FG.Theme
+    local G = FG.Games
+    local st = G.state
+    if not race or not race.racers or not st or not st.players then return end
+    if self.raceAnimTicker and self.raceAnimTicker.Cancel then
+        self.raceAnimTicker:Cancel()
+        self.raceAnimTicker = nil
+    end
+
+    self._raceRunId = (self._raceRunId or 0) + 1
+    self._racePendingStart = true
+    local runId = self._raceRunId
+    local players = st.players
+    local count = math.min(#self.raceLanes, #players)
+    local totalTicks = race.totalTicks or 12
+    local zeroProg = {}
+    for i = 1, count do zeroProg[i] = 0 end
+
+    if self.stageRace then self.stageRace:Show() end
+    self._loadedRaceSession = st.sessionId or 0
+    self:LayoutRaceTrack(players, zeroProg, false, nil, nil)
+    self:LoadRaceModels(players, ANIM_STAND)
+    if self.raceAnnouncerTxt then
+        self.raceAnnouncerTxt:SetText(T:Hex("gold") .. "Mounts at the gate — READY... SET...|r")
+    end
+
+    local surgeTags = { "TURBO!", "NITRO!", "SPRINT!" }
+    local stumbleTags = { "TRIPPED!", "ATE GRASS!", "LAGGED!" }
+
+    FG:After(0.70, function()
+        self._racePendingStart = false
+        if self._raceRunId ~= runId then return end
+
+        FG:PlaySound("START")
+        if self.raceAnnouncerTxt then
+            self.raceAnnouncerTxt:SetText(T:Hex("emerald") .. "AND THEY'RE OFF!!|r")
+        end
+
+        -- Switch every racing 3D mount into full galloping run animation!
+        for i = 1, count do
+            local lane = self.raceLanes[i]
+            if lane and lane.model and lane.model.SetAnimation then
+                lane.model._fgIdleAnim = ANIM_RUN
+                lane.model:SetAnimation(ANIM_RUN)
+            end
+        end
+
+        local subPerTick = 20 -- 20 x 0.03s = 0.60s per synced race tick!
+        local totalFrames = totalTicks * subPerTick
+        local frame = 0
+        local lastAnnTick = 0
+        local activeEvTexts = {}
+
+        self.raceAnimTicker = FG:NewTicker(0.03, function()
+            if self._raceRunId ~= runId then return end
+            frame = frame + 1
+
+            local curTick = math.min(totalTicks, math.floor((frame - 1) / subPerTick) + 1)
+            local sub = ((frame - 1) % subPerTick + 1) / subPerTick
+
+            -- Interpolate every mount smoothly between previous tick & current tick!
+            local prog = {}
+            local leaderIdx, leaderVal = 1, -1
+            for i = 1, count do
+                local r = race.racers[i]
+                local pth = r and r.path or {}
+                local p0 = (curTick > 1) and (pth[curTick - 1] or 0) or 0
+                local p1 = pth[curTick] or p0
+                local val = p0 + (p1 - p0) * sub
+                prog[i] = val
+                if val > leaderVal then leaderVal = val; leaderIdx = i end
+            end
+
+            -- Trigger surge/stumble popups & live announcer once per tick boundary
+            if curTick ~= lastAnnTick then
+                lastAnnTick = curTick
+                activeEvTexts = {}
+                local surgeWho, stumbleWho = nil, nil
+                for i = 1, count do
+                    local r = race.racers[i]
+                    local ev = r and r.events and r.events[curTick] or 0
+                    if ev == 1 then
+                        activeEvTexts[i] = T:Hex("gold") .. surgeTags[((curTick + i) % #surgeTags) + 1] .. "|r"
+                        if not surgeWho then surgeWho = i end
+                    elseif ev == 2 then
+                        activeEvTexts[i] = T:Hex("amber") .. stumbleTags[((curTick + i) % #stumbleTags) + 1] .. "|r"
+                        if not stumbleWho then stumbleWho = i end
+                    end
+                end
+                if surgeWho then
+                    FG:PlaySound("RACE_SURGE")
+                    local sp = players[surgeWho]
+                    local smt = G:GetRaceMount(sp.mountId)
+                    local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
+                    if self.raceAnnouncerTxt then
+                        self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) hits a %sTURBO SURGE!|r", smt.color, smName, FG:ShortName(sp.name), T:Hex("gold")))
+                    end
+                elseif stumbleWho then
+                    FG:PlaySound("RACE_STUMBLE")
+                    local sp = players[stumbleWho]
+                    local smt = G:GetRaceMount(sp.mountId)
+                    local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
+                    if self.raceAnnouncerTxt then
+                        self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) %sstumbled on the track!|r", smt.color, smName, FG:ShortName(sp.name), T:Hex("amber")))
+                    end
+                else
+                    local lp = players[leaderIdx]
+                    if lp and self.raceAnnouncerTxt then
+                        local lmt = G:GetRaceMount(lp.mountId)
+                        local lmName = (lp.mountName and lp.mountName ~= "") and lp.mountName or lmt.name
+                        self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) leads the pack!", lmt.color, lmName, FG:ShortName(lp.name)))
+                    end
+                end
+            end
+
+            local isDone = (frame >= totalFrames)
+            local winIdx = isDone and (race.winnerIdx or leaderIdx) or nil
+            if isDone then
+                activeEvTexts = {}
+                activeEvTexts[winIdx] = T:Hex("gold") .. "1ST PLACE!|r"
+                for i = 1, count do
+                    local lane = self.raceLanes[i]
+                    if lane and lane.model and lane.model.SetAnimation then
+                        lane.model._fgIdleAnim = ANIM_STAND
+                        lane.model:SetAnimation((i == winIdx) and ANIM_CHEER or ANIM_STAND)
+                    end
+                end
+                local wp = players[winIdx]
+                if wp and self.raceAnnouncerTxt then
+                    local wmt = G:GetRaceMount(wp.mountId)
+                    local wmName = (wp.mountName and wp.mountName ~= "") and wp.mountName or wmt.name
+                    self.raceAnnouncerTxt:SetText(string.format("%sPHOTO FINISH!|r %s\"%s\"|r (%s) wins the Mount Derby!", T:Hex("emerald"), wmt.color, wmName, FG:ShortName(wp.name)))
+                end
+                self._finishedRaceSession = st.sessionId or 0
+                self.raceAnimTicker = nil
+            end
+
+            self:LayoutRaceTrack(players, prog, not isDone, winIdx, activeEvTexts)
+        end, totalFrames)
+    end)
+end
+
+function UI:RefreshStageRace(st)
+    if self.raceAnimTicker or self._racePendingStart then return end
+    local rc = st.race
+    local players = st.players or {}
+    local prog = {}
+    local winIdx = nil
+    local evTxt = nil
+
+    if rc and rc.racers and (st.phase == FG.PHASE.PAYOUT or self._finishedRaceSession == st.sessionId) then
+        winIdx = rc.winnerIdx or 1
+        for i = 1, #players do
+            local r = rc.racers[i]
+            prog[i] = (r and r.path and r.path[#r.path]) or 50
+        end
+        evTxt = { [winIdx] = FG.Theme:Hex("gold") .. "1ST PLACE!|r" }
+        local wp = players[winIdx]
+        if wp and self.raceAnnouncerTxt then
+            local wmName = (wp.mountName and wp.mountName ~= "") and wp.mountName or FG.Games:GetRaceMount(wp.mountId).name
+            self.raceAnnouncerTxt:SetText(FG.Theme:Hex("emerald") .. "\"" .. wmName .. "\" (" .. FG:ShortName(wp.name) .. ") won the Mount Derby!|r")
+        end
+    else
+        for i = 1, #players do prog[i] = 0 end
+        if self.raceAnnouncerTxt then
+            self.raceAnnouncerTxt:SetText("Mounts lining up at the gate...")
+        end
+    end
+
+    self:LayoutRaceTrack(players, prog, false, winIdx, evTxt)
+    if self._loadedRaceSession ~= st.sessionId then
+        local ok = self:LoadRaceModels(players, ANIM_STAND)
+        if ok then self._loadedRaceSession = st.sessionId end
     end
 end

@@ -2,7 +2,8 @@
 
 Synchronized party & raid casino addon for **World of Warcraft Classic** & **WoW Forever**.
 
-## 6 Synchronized Games
+## 7 Synchronized Games
+- **Mount Derby** — Pick your own 3D Classic mount (Swift Palomino, Timber Wolf, Frostsaber, Battle Ram, Razzashi Raptor, Great Kodo, Turbo Strider, or Deathcharger), give it a custom funny name (or roll a random one), and watch your mounts gallop across the track with surges, stumbles, and photo finishes!
 - **Blackjack** — Multi-seat 21 with Hit, Stand, and Double Down, configurable house rules (*Casino*, *Vegas*, *Classic*), and live host bankroll-cover meter.
 - **Texas Hold'em Poker** — Up to 9 seats with private hole cards (never exposed on the wire until showdown), scalable stakes, custom bet/raise sizing, and optional dealer-only host mode.
 - **3D Battle Arena** — Iconic Azeroth champion matchups (*Hogger vs. Murloc*, *Nefarian vs. Onyxia*, *Baron Geddon vs. Patchwerk*, *Thrall vs. Bolvar*, *Kel'Thuzad vs. Jaina*) battling in a unified 3D arena with real Classic spell effects, melee lunges, and 50/50 side-backing payouts.

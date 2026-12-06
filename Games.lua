@@ -150,6 +150,54 @@ function Games:GetBattleMatchup(id)
     return self.BATTLE_MATCHUPS[id or 1] or self.BATTLE_MATCHUPS[1]
 end
 
+-- Mount Derby: 8 Verified Classic Vanilla Epic Mount DisplayIDs + Funny Default Names
+Games.RACE_MOUNTS = {
+    { id = 1, name = "Swift Palomino",  short = "Palomino", displayId = 14582, camScale = 1.02, posZ = -0.06, icon = "Interface\\Icons\\Ability_Mount_RidingHorse",   color = "|cFFFFD466", rgb = { 1.00, 0.83, 0.40 } },
+    { id = 2, name = "Timber Wolf",     short = "Wolf",     displayId = 14575, camScale = 1.00, posZ = -0.04, icon = "Interface\\Icons\\Ability_Mount_BlackDireWolf", color = "|cFFFF6B57", rgb = { 1.00, 0.42, 0.34 } },
+    { id = 3, name = "Frostsaber",      short = "Tiger",    displayId = 14331, camScale = 1.00, posZ = -0.05, icon = "Interface\\Icons\\Ability_Mount_WhiteTiger",    color = "|cFF69CCF0", rgb = { 0.41, 0.80, 0.94 } },
+    { id = 4, name = "Battle Ram",      short = "Ram",      displayId = 14346, camScale = 1.02, posZ = -0.05, icon = "Interface\\Icons\\Ability_Mount_MountainRam",   color = "|cFFE8E4D8", rgb = { 0.91, 0.89, 0.85 } },
+    { id = 5, name = "Razzashi Raptor", short = "Raptor",   displayId = 15289, camScale = 1.05, posZ = -0.06, icon = "Interface\\Icons\\Ability_Mount_Raptor",        color = "|cFF4ADE80", rgb = { 0.29, 0.87, 0.50 } },
+    { id = 6, name = "Great Kodo",      short = "Kodo",     displayId = 14349, camScale = 1.18, posZ = -0.08, icon = "Interface\\Icons\\Ability_Mount_Kodo_01",       color = "|cFFF59E0B", rgb = { 0.96, 0.62, 0.04 } },
+    { id = 7, name = "Turbo Strider",   short = "Strider",  displayId = 14377, camScale = 1.04, posZ = -0.05, icon = "Interface\\Icons\\Ability_Mount_MechaStrider",  color = "|cFF38BDF8", rgb = { 0.22, 0.74, 0.97 } },
+    { id = 8, name = "Deathcharger",    short = "Steed",    displayId = 10718, camScale = 1.04, posZ = -0.06, icon = "Interface\\Icons\\Ability_Mount_Undeadhorse",   color = "|cFFC084FC", rgb = { 0.75, 0.52, 0.99 } },
+}
+
+Games.FUNNY_MOUNT_NAMES = {
+    "Sir Neighs-a-Lot", "Glue Factory", "Leeroy Hooves", "Hoof Hearted",
+    "Biscuit Rocket", "Chonky Kodo", "Mrgl Express", "Captain Clop",
+    "Tax Evader", "Zoomy Boy", "Fast & Furlong", "Elwynn Express",
+    "Onyxia's Taxi", "Wi-Fi Lag", "Crit Happens", "Saddle Sore",
+    "Galloping Gallywix", "Trot Bot 3000", "Pony Soprano", "Jon Bon Pony",
+    "Hay There", "Neighsayer", "Gold Sink", "No Brakes",
+}
+
+function Games:GetRaceMount(id)
+    local idx = tonumber(id) or 1
+    return self.RACE_MOUNTS[idx] or self.RACE_MOUNTS[1]
+end
+
+function Games:SanitizeMountName(raw, fallbackId)
+    local s = tostring(raw or "")
+    s = s:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("|", "")
+    s = s:gsub("[:;~@]", " ")
+    s = s:gsub("%s+", " "):match("^%s*(.-)%s*$") or ""
+    if #s > 20 then s = string.sub(s, 1, 20) end
+    if s == "" then
+        local m = self:GetRaceMount(fallbackId)
+        return m.name
+    end
+    return s
+end
+
+function Games:PickRandomFunnyMountName(avoid)
+    local pool = self.FUNNY_MOUNT_NAMES
+    local pick = pool[math.random(1, #pool)]
+    if avoid and pick == avoid and #pool > 1 then
+        pick = pool[(math.random(1, #pool - 1) % #pool) + 1]
+    end
+    return pick
+end
+
 function Games:FormatCard(card)
     if not card or card == "??" then
         return "|cFF888888[??]|r"
@@ -734,6 +782,7 @@ function Games:CreateEmptyState()
         deathrollLast = nil,
         battleMatchup = FG:GetSetting("battleMatchup", 1),
         battle = nil,
+        race = nil, -- { winnerIdx, totalTicks, racers = { { path = {}, events = {} }, ... } }
         poker = nil, -- { street, board = {}, currentBet = 0, streetRaises = 0, betStep = 0 }
         spectators = {},
         finishBanner = "",
@@ -810,6 +859,10 @@ function Games:Init()
 
     FG.Comm:RegisterHandler("SIDE", function(sender, payload)
         if self:IsHost() then self:HandlePickSide(sender, tonumber(payload)) end
+    end)
+
+    FG.Comm:RegisterHandler("RACE_CFG", function(sender, payload)
+        if self:IsHost() then self:HandleSetMount(sender, payload) end
     end)
 
     FG.Comm:RegisterHandler("VOTE", function(sender, payload)
@@ -1186,7 +1239,11 @@ function Games:ClaimHost(gameId, betCopper)
             local nm = prevPlayers[i].name
             if nm ~= self.state.host and FG:IsPlayerInGroup(nm) then
                 local p = self:AddPlayerInternal(nm)
-                if p then p.side = prevPlayers[i].side or 1 end
+                if p then
+                    p.side = prevPlayers[i].side or 1
+                    p.mountId = prevPlayers[i].mountId or p.mountId
+                    p.mountName = prevPlayers[i].mountName or p.mountName
+                end
             end
         end
     end
@@ -1427,6 +1484,21 @@ function Games:AddPlayerInternal(fullName)
     end
     local defaultSide = (c1 <= c2) and 1 or 2
 
+    -- Default mount & hilarious name (uses saved player preference for local user; distinct mounts for bots/others!)
+    local defMountId = ((#self.state.players) % #self.RACE_MOUNTS) + 1
+    local defMountName
+    if FG:IsMe(norm) then
+        local savedM = tonumber(FG:GetSetting("raceMountId", 0)) or 0
+        if savedM >= 1 and savedM <= #self.RACE_MOUNTS then defMountId = savedM end
+        local savedN = FG:GetSetting("raceMountName", "")
+        defMountName = (savedN and savedN ~= "") and self:SanitizeMountName(savedN, defMountId) or self:PickRandomFunnyMountName()
+    elseif FG:IsSimBot(norm) then
+        local botNames = { Jaina = "Frosty Biscuits", Uther = "Holy Honse", Sylvanas = "Banshee Zoomer" }
+        defMountName = botNames[FG:ShortName(norm)] or self:PickRandomFunnyMountName()
+    else
+        defMountName = self:GetRaceMount(defMountId).name
+    end
+
     local entryRow = {
         name = norm,
         bet = entry,
@@ -1444,6 +1516,8 @@ function Games:AddPlayerInternal(fullName)
         reels = {},
         mult = 0,
         side = defaultSide,
+        mountId = defMountId,
+        mountName = defMountName,
         eliminated = false,
         doubled = false,
         nextVote = "", -- "" | "CONT" | "CASH"
@@ -1697,6 +1771,33 @@ function Games:RerollBattleMatchup()
     FG:FireCallback("STATE_UPDATED")
 end
 
+function Games:RequestSetMount(mountId, mountName)
+    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    local mid = math.max(1, math.min(#self.RACE_MOUNTS, tonumber(mountId) or 1))
+    local mname = self:SanitizeMountName(mountName, mid)
+    FG:SaveSetting("raceMountId", mid)
+    FG:SaveSetting("raceMountName", mname)
+    local payload = tostring(mid) .. "|" .. FG:EscapeField(mname)
+    if self:IsHost() then
+        self:HandleSetMount(FG:GetMyFullName(), payload)
+    else
+        FG.Comm:Send("RACE_CFG", payload)
+    end
+end
+
+function Games:HandleSetMount(sender, payload)
+    if not self:IsHost() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    local p = self:GetPlayerEntry(sender)
+    if not p then return end
+    local parts = FG:Split(tostring(payload or ""), "|")
+    local mid = math.max(1, math.min(#self.RACE_MOUNTS, tonumber(parts[1]) or p.mountId or 1))
+    local mname = self:SanitizeMountName(FG:UnescapeField(parts[2] or ""), mid)
+    p.mountId = mid
+    p.mountName = mname
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
 function Games:HandlePlayerJoin(sender)
     if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
     local norm = FG:NormalizeName(sender)
@@ -1868,6 +1969,7 @@ function Games:LaunchPlayingRound(isContinue)
     self.state.ledgerRecorded = false
     self.state.rakeCopper = 0
     self.state.battle = nil
+    self.state.race = nil
     self.state.deathrollLast = nil
     self._deck = {}
     self._pokerDiscards = {}
@@ -1887,6 +1989,8 @@ function Games:LaunchPlayingRound(isContinue)
         self:StartSlots()
     elseif self.state.game == FG.GAMES.BATTLE then
         self:StartBattle()
+    elseif self.state.game == FG.GAMES.RACE then
+        self:StartRace()
     end
 
     self:BroadcastState()
@@ -1897,6 +2001,8 @@ function Games:LaunchPlayingRound(isContinue)
 
     if self.state.game == FG.GAMES.BATTLE then
         FG:FireCallback("BATTLE_STARTED", self.state.battle)
+    elseif self.state.game == FG.GAMES.RACE then
+        FG:FireCallback("RACE_STARTED", self.state.race)
     elseif FG.simMode then
         self:ScheduleSimBotTurn()
     end
@@ -2502,6 +2608,145 @@ function Games:FinishBattle()
     local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
     self:FinalizeRound(string.format("%s KO'd %s (%d HP left)! %s backers split %s%s.",
         winFighter.name, loseFighter.name, winHP, winFighter.name, FG:FormatMoneyPlain(pot - rake), rakeNote))
+end
+
+---------------------------------------------------------------------
+-- Game 7: Mount Derby (Equal-Odds Synchronized 3D Mount Racing!)
+---------------------------------------------------------------------
+function Games:StartRace()
+    local n = #self.state.players
+    if n < 1 then return end
+
+    local pos = {}
+    local racers = {}
+    for i = 1, n do
+        local p = self.state.players[i]
+        p.mountId = math.max(1, math.min(#self.RACE_MOUNTS, tonumber(p.mountId) or (((i - 1) % #self.RACE_MOUNTS) + 1)))
+        p.mountName = self:SanitizeMountName(p.mountName, p.mountId)
+        p.status = "PLAYING"
+        p.resultText = "Racing " .. p.mountName
+        pos[i] = 0
+        racers[i] = { path = {}, events = {} }
+    end
+
+    -- Completely symmetric, fair equal-odds race with exciting surges, stumbles, & photo finishes!
+    local totalTicks = 0
+    local finished = false
+    while not finished and totalTicks < 18 do
+        totalTicks = totalTicks + 1
+        for i = 1, n do
+            local roll = math.random(1, 100)
+            local step, ev = 0, 0
+            if roll <= 14 then
+                -- Funny stumble!
+                step = math.random(1, 3)
+                ev = 2
+            elseif roll <= 32 then
+                -- Turbo surge!
+                step = math.random(12, 16)
+                ev = 1
+            else
+                -- Normal gallop stride
+                step = math.random(5, 10)
+                ev = 0
+            end
+            pos[i] = pos[i] + step
+            table.insert(racers[i].path, pos[i])
+            table.insert(racers[i].events, ev)
+            if pos[i] >= 100 then
+                finished = true
+            end
+        end
+    end
+
+    -- Determine winner fairly (random tie-break if two mounts hit exact same top progress!)
+    local bestVal = -1
+    local tied = {}
+    for i = 1, n do
+        if pos[i] > bestVal then
+            bestVal = pos[i]
+            tied = { i }
+        elseif pos[i] == bestVal then
+            table.insert(tied, i)
+        end
+    end
+    local winnerIdx = tied[math.random(1, #tied)] or 1
+
+    -- Clamp final positions cleanly so winner hits 100 and non-winners cap at <= 98 (clear visual finish!)
+    for i = 1, n do
+        local pth = racers[i].path
+        if i == winnerIdx then
+            pth[totalTicks] = 100
+        else
+            pth[totalTicks] = math.min(97, math.max(10, pth[totalTicks] or 50))
+        end
+    end
+
+    self.state.race = {
+        winnerIdx = winnerIdx,
+        totalTicks = totalTicks,
+        racers = racers,
+    }
+
+    local sid = self.state.sessionId
+    local raceSec = math.max(3.5, 0.70 + totalTicks * 0.62 + 0.90)
+    FG:After(raceSec, function()
+        if self:IsHost() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.RACE then
+            self:FinishRace()
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+        end
+    end)
+end
+
+function Games:FinishRace()
+    local rc = self.state.race
+    if not rc then return end
+    local wIdx = rc.winnerIdx or 1
+    local winP = self.state.players[wIdx]
+    if not winP then return end
+
+    local pot = self.state.potCopper
+    local _, share, rem, rake = self:ComputePvpDistribution(pot, 1)
+    self.state.rakeCopper = rake
+
+    -- Rank placements by final tick progress
+    local order = {}
+    for i = 1, #self.state.players do
+        local r = rc.racers and rc.racers[i]
+        local fin = (r and r.path and r.path[#r.path]) or 0
+        if i == wIdx then fin = 101 end
+        table.insert(order, { idx = i, score = fin })
+    end
+    table.sort(order, function(a, b) return a.score > b.score end)
+    local placeByIdx = {}
+    for rank, entry in ipairs(order) do
+        placeByIdx[entry.idx] = rank
+    end
+
+    local function Ord(k)
+        if k == 1 then return "1st" elseif k == 2 then return "2nd" elseif k == 3 then return "3rd" else return k .. "th" end
+    end
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local pl = placeByIdx[i] or i
+        local mName = p.mountName or self:GetRaceMount(p.mountId).name
+        if i == wIdx then
+            p.net = (share + rem) - p.bet
+            p.status = "DONE"
+            p.resultText = "1st! " .. mName
+        else
+            p.net = -p.bet
+            p.status = "OUT"
+            p.resultText = Ord(pl) .. " (" .. mName .. ")"
+        end
+    end
+
+    local winMountName = winP.mountName or self:GetRaceMount(winP.mountId).name
+    local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+    self:FinalizeRound(string.format("\"%s\" (%s) wins the Mount Derby for %s%s!",
+        winMountName, FG:ShortName(winP.name), FG:FormatMoneyPlain(pot - rake), rakeNote))
 end
 
 ---------------------------------------------------------------------
@@ -3159,6 +3404,20 @@ function Games:SerializeState()
         end
     end
 
+    local raceStr = ""
+    if s.race and s.race.racers then
+        local rParts = {}
+        for i = 1, #s.race.racers do
+            local r = s.race.racers[i]
+            local pNums = {}
+            for k = 1, #(r.path or {}) do pNums[k] = tostring(r.path[k]) end
+            local eNums = {}
+            for k = 1, #(r.events or {}) do eNums[k] = tostring(r.events[k]) end
+            table.insert(rParts, table.concat(pNums, "-") .. "@" .. table.concat(eNums, ""))
+        end
+        raceStr = string.format("%d,%d,%s", s.race.winnerIdx or 1, s.race.totalTicks or 0, table.concat(rParts, "~"))
+    end
+
     local header = table.concat({
         tostring(s.tableId or 0),
         tostring(s.sessionId or 0),
@@ -3186,6 +3445,7 @@ function Games:SerializeState()
         tostring(s.rakeCopper or 0),
         s.poker and string.format("%s,%d,%d,%s,%d", s.poker.street or "PREFLOP", s.poker.currentBet or 0, s.poker.streetRaises or 0, table.concat(s.poker.board or {}, "~"), s.poker.betStep or self:GetPokerUnitCopper()) or "",
         tostring(s.pokerStakePct or 10),
+        raceStr,
     }, ":")
 
     local hidePokerCards = (s.game == FG.GAMES.POKER and s.phase == FG.PHASE.PLAYING)
@@ -3216,6 +3476,8 @@ function Games:SerializeState()
             tostring(p.side or 1),
             FG:EscapeField(p.nextVote or ""),
             tostring(p.streetBet or 0),
+            tostring(p.mountId or 1),
+            FG:EscapeField(p.mountName or ""),
         }
         table.insert(pChunks, table.concat(pFields, ":"))
     end
@@ -3305,6 +3567,28 @@ function Games:DeserializeState(payload)
             board = (pkf[4] and pkf[4] ~= "") and FG:Split(pkf[4], "~") or {},
         }
     end
+    if h[27] and h[27] ~= "" then
+        local rcf = FG:Split(h[27], ",")
+        if #rcf >= 3 then
+            local racers = {}
+            local rChunks = FG:Split(rcf[3], "~")
+            for i = 1, #rChunks do
+                local parts = FG:Split(rChunks[i], "@")
+                local pRaw = (parts[1] and parts[1] ~= "") and FG:Split(parts[1], "-") or {}
+                local pth = {}
+                for k = 1, #pRaw do pth[k] = tonumber(pRaw[k]) or 0 end
+                local evs = {}
+                local evStr = parts[2] or ""
+                for k = 1, #evStr do evs[k] = tonumber(string.sub(evStr, k, k)) or 0 end
+                table.insert(racers, { path = pth, events = evs })
+            end
+            st.race = {
+                winnerIdx = tonumber(rcf[1]) or 1,
+                totalTicks = tonumber(rcf[2]) or (#racers > 0 and #(racers[1].path or {}) or 0),
+                racers = racers,
+            }
+        end
+    end
 
     st.players = {}
     if top[2] and top[2] ~= "" then
@@ -3335,6 +3619,8 @@ function Games:DeserializeState(payload)
                     side = tonumber(pf[15]) or 1,
                     nextVote = FG:UnescapeField(pf[16] or ""),
                     streetBet = tonumber(pf[17]) or 0,
+                    mountId = tonumber(pf[18]) or (((i - 1) % #self.RACE_MOUNTS) + 1),
+                    mountName = FG:UnescapeField(pf[19] or ""),
                 })
             end
         end
@@ -3439,6 +3725,8 @@ function Games:OnReceiveState(sender, payload)
         end
     elseif newState.game == FG.GAMES.BATTLE and newState.phase == FG.PHASE.PLAYING and newState.battle and prevSessionId ~= newState.sessionId then
         FG:FireCallback("BATTLE_STARTED", newState.battle)
+    elseif newState.game == FG.GAMES.RACE and newState.phase == FG.PHASE.PLAYING and newState.race and prevSessionId ~= newState.sessionId then
+        FG:FireCallback("RACE_STARTED", newState.race)
     end
 
     if newState.phase == FG.PHASE.PAYOUT and (prevPhase ~= FG.PHASE.PAYOUT or prevSessionId ~= newState.sessionId) then
