@@ -1,0 +1,9 @@
+package-as: GambleMate
+
+ignore:
+  - .github
+  - .gitignore
+  - .pkgmeta
+  - "*.zip"
+  - "*.png"
+  - "*.jpg"

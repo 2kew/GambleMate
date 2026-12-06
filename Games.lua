@@ -1,0 +1,3462 @@
+-- Gamble Mate v2.0: Hardened Host-Authoritative Game Engine
+-- Features: Table Bank (Chip-Stack), Native Server /roll (High Roll & Deathroll),
+-- Private WHISPER 5-Card Draw Poker, Blackjack Dealer Peek & Honest Edge Presets,
+-- Optional Transparent PvP Rake, Host Liquidity Checks, & Persistent Reload Recovery.
+local _, FG = ...
+
+local Games = {}
+FG.Games = Games
+
+---------------------------------------------------------------------
+-- Cards, Slots, & Battle Arena Tables
+---------------------------------------------------------------------
+local SUITS = { "S", "H", "D", "C" }
+local RANKS = { "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K" }
+
+Games.SUIT_DISPLAY = {
+    S = { sym = "S", label = "Spades",   color = "|cFFCCCCCC" },
+    H = { sym = "H", label = "Hearts",   color = "|cFFFF5555" },
+    D = { sym = "D", label = "Diamonds", color = "|cFFFF7755" },
+    C = { sym = "C", label = "Clubs",    color = "|cFF99DDAA" },
+}
+
+-- Slot Machine Symbol Table (exact 216-combo math: 93.0045% RTP, 6.9955% edge, 53.86% hit rate)
+Games.SLOT_SYMBOLS = {
+    { id = 1, code = "COIN",   label = "Coin",   short = "COIN", weight = 30, mult3 = 3,  color = "|cFFFFD700", icon = "Interface\\Icons\\INV_Misc_Coin_02" },
+    { id = 2, code = "FLASK",  label = "Flask",  short = "FLSK", weight = 25, mult3 = 4,  color = "|cFF66CCFF", icon = "Interface\\Icons\\INV_Potion_54" },
+    { id = 3, code = "HEARTH", label = "Hearth", short = "HRTH", weight = 18, mult3 = 5,  color = "|cFFCCAAFF", icon = "Interface\\Icons\\INV_Misc_Rune_01" },
+    { id = 4, code = "FEL",    label = "Fel",    short = "FEL!", weight = 14, mult3 = 7,  color = "|cFF33FF66", icon = "Interface\\Icons\\INV_Misc_Gem_Emerald_01" },
+    { id = 5, code = "DRAGON", label = "Dragon", short = "DRGN", weight = 9,  mult3 = 10, color = "|cFFFF6633", icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01" },
+    { id = 6, code = "CROWN",  label = "Crown",  short = "777!", weight = 4,  mult3 = 15, color = "|cFFFF33CC", icon = "Interface\\Icons\\INV_Crown_01" },
+}
+
+function Games:FormatSlotIconInline(symId, size)
+    local sym = self.SLOT_SYMBOLS[symId]
+    if not sym or not sym.icon then return "?" end
+    local sz = size or 16
+    return string.format("|T%s:%d:%d:0:0:64:64:4:60:4:60|t", sym.icon, sz, sz)
+end
+
+-- Battle Arena Matchups (Symmetric 50/50 duels with verified Classic 3D DisplayIDs + real Classic 3D Spell .m2 FileDataIDs)
+Games.BATTLE_MATCHUPS = {
+    {
+        id = 1,
+        f1 = {
+            name = "Hogger", color = "|cFFFF5544", displayId = 384, camScale = 0.86, posZ = -0.05,
+            icon = "Interface\\Icons\\INV_Misc_MonsterClaw_04", verbs = { "claws", "mauls", "gnaws" },
+            abilities = {
+                { name = "Ravage",         icon = "Interface\\Icons\\Ability_Gouge",            kind = "MELEE",      anim = 16, color = { 1.00, 0.36, 0.28 }, verb = "ravages",                      impactModel = 165737, impactScale = 1.25 },
+                { name = "Headbutt",       icon = "Interface\\Icons\\Ability_Warrior_Charge",   kind = "MELEE",      anim = 16, color = { 1.00, 0.56, 0.22 }, verb = "headbutts",                    impactModel = 166890, impactScale = 1.25 },
+                { name = "Elwynn Rampage", icon = "Interface\\Icons\\Ability_Racial_BloodRage", kind = "BURST",      anim = 16, color = { 1.00, 0.24, 0.20 }, verb = "unleashes Elwynn Rampage on",  castModel = 165725, impactModel = 165665, impactScale = 1.15 },
+            },
+        },
+        f2 = {
+            name = "Murloc", color = "|cFF44AAFF", displayId = 617, camScale = 0.86, posZ = -0.02,
+            icon = "Interface\\Icons\\INV_Misc_MonsterHead_02", verbs = { "mrgl-slaps", "spears", "bites" },
+            abilities = {
+                { name = "Tide Spear",      icon = "Interface\\Icons\\INV_Spear_04",            kind = "MELEE",      anim = 16, color = { 0.32, 0.74, 1.00 }, verb = "skewers",                      impactModel = 165798, impactScale = 1.25 },
+                { name = "Water Bolt",      icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", kind = "PROJECTILE", anim = 51, color = { 0.40, 0.84, 1.00 }, verb = "hurls Water Bolt at",          castModel = 166378, projModel = 167174, projScale = 1.15, impactModel = 166368, impactScale = 1.25 },
+                { name = "Mrglglgl Frenzy", icon = "Interface\\Icons\\Spell_Frost_FrostNova",   kind = "BURST",      anim = 16, color = { 0.28, 0.80, 1.00 }, verb = "unleashes Mrglglgl Frenzy on", castModel = 166378, impactModel = 166210, impactScale = 1.55 },
+            },
+        },
+    },
+    {
+        id = 2,
+        f1 = {
+            name = "Nefarian", color = "|cFFFF6633", displayId = 11380, camScale = 0.90, posZ = -0.08,
+            icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01", verbs = { "Shadowflames", "tail-lashes", "cleaves" },
+            abilities = {
+                { name = "Dragon Cleave",  icon = "Interface\\Icons\\Ability_Warrior_Cleave",   kind = "MELEE",      anim = 16, color = { 1.00, 0.48, 0.22 }, verb = "cleaves",                      impactModel = 165798, impactScale = 1.25 },
+                { name = "Shadowflame",    icon = "Interface\\Icons\\Spell_Fire_Incinerate",    kind = "PROJECTILE", anim = 51, color = { 0.92, 0.34, 0.88 }, verb = "blasts Shadowflame at",        castModel = 166805, projModel = 166613, projScale = 1.45, impactModel = 166614, impactScale = 1.30 },
+                { name = "Bellowing Roar", icon = "Interface\\Icons\\Spell_Shadow_DeathScream", kind = "BURST",      anim = 51, color = { 0.82, 0.30, 1.00 }, verb = "shatters with Bellowing Roar", castModel = 166805, impactModel = 166065, impactScale = 1.20 },
+            },
+        },
+        f2 = {
+            name = "Onyxia", color = "|cFFCC66FF", displayId = 8570, camScale = 0.88, posZ = -0.08,
+            icon = "Interface\\Icons\\INV_Misc_Head_Dragon_Black", verbs = { "deep-breaths", "wing-buffets", "rends" },
+            abilities = {
+                { name = "Wing Buffet", icon = "Interface\\Icons\\Ability_ThunderClap",   kind = "MELEE",      anim = 16, color = { 0.82, 0.48, 1.00 }, verb = "buffets",                     impactModel = 167120, impactScale = 1.50 },
+                { name = "Fireball",    icon = "Interface\\Icons\\Spell_Fire_Fireball02", kind = "PROJECTILE", anim = 51, color = { 1.00, 0.52, 0.16 }, verb = "launches Fireball at",        castModel = 166011, projModel = 166128, projScale = 1.20, impactModel = 166118, impactScale = 1.25 },
+                { name = "Deep Breath", icon = "Interface\\Icons\\Spell_Fire_Fireball",   kind = "PROJECTILE", anim = 51, color = { 1.00, 0.34, 0.12 }, verb = "incinerates with Deep Breath",castModel = 166011, projModel = 165964, projScale = 1.45, impactModel = 166189, impactScale = 1.35 },
+            },
+        },
+    },
+    {
+        id = 3,
+        f1 = {
+            name = "Baron Geddon", color = "|cFFFF7722", displayId = 12129, camScale = 0.92, posZ = -0.04,
+            icon = "Interface\\Icons\\Spell_Fire_LavaSpawn", verbs = { "Living-Bombs", "Infernos", "ignites" },
+            abilities = {
+                { name = "Ignite Mana", icon = "Interface\\Icons\\Spell_Fire_FlameBolt",    kind = "PROJECTILE", anim = 51, color = { 1.00, 0.56, 0.18 }, verb = "ignites",                    castModel = 166011, projModel = 166128, projScale = 1.15, impactModel = 166186, impactScale = 1.25 },
+                { name = "Inferno",     icon = "Interface\\Icons\\Spell_Fire_SelfDestruct", kind = "BURST",      anim = 53, color = { 1.00, 0.40, 0.12 }, verb = "scorches with Inferno",      castModel = 166011, impactModel = 166675, impactScale = 1.65 },
+                { name = "Living Bomb", icon = "Interface\\Icons\\Spell_Fire_LavaSpawn",    kind = "PROJECTILE", anim = 51, color = { 1.00, 0.26, 0.10 }, verb = "detonates Living Bomb on",   castModel = 166011, projModel = 166674, projScale = 1.25, impactModel = 165813, impactScale = 1.25 },
+            },
+        },
+        f2 = {
+            name = "Patchwerk", color = "|cFF66DD55", displayId = 16174, camScale = 0.94, posZ = -0.05,
+            icon = "Interface\\Icons\\Ability_Warrior_SavageBlow", verbs = { "Hateful-Strikes", "cleaves", "smashes" },
+            abilities = {
+                { name = "Cleaver Smash",  icon = "Interface\\Icons\\Ability_Warrior_Cleave",     kind = "MELEE", anim = 16, color = { 0.42, 0.88, 0.38 }, verb = "smashes",                  impactModel = 165798, impactScale = 1.25 },
+                { name = "Hateful Strike", icon = "Interface\\Icons\\Ability_Warrior_SavageBlow", kind = "MELEE", anim = 16, color = { 0.56, 0.96, 0.34 }, verb = "lands Hateful Strike on",  impactModel = 166890, impactScale = 1.25 },
+                { name = "Frenzy Slam",    icon = "Interface\\Icons\\Spell_Shadow_UnholyFrenzy",  kind = "BURST", anim = 16, color = { 0.36, 0.96, 0.42 }, verb = "crushes with Frenzy Slam", castModel = 165725, impactModel = 165738, impactScale = 1.25 },
+            },
+        },
+    },
+    {
+        id = 4,
+        f1 = {
+            name = "Thrall", color = "|cFFFF4444", displayId = 4527, camScale = 0.88, posZ = -0.05,
+            icon = "Interface\\Icons\\INV_BannerPVP_01", verbs = { "Doomhammers", "Lightning-strikes", "cleaves" },
+            abilities = {
+                { name = "Doomhammer",      icon = "Interface\\Icons\\Ability_Warrior_SavageBlow",  kind = "MELEE",      anim = 16, color = { 1.00, 0.40, 0.28 }, verb = "slams Doomhammer into",   impactModel = 166890, impactScale = 1.25 },
+                { name = "Chain Lightning", icon = "Interface\\Icons\\Spell_Nature_ChainLightning", kind = "PROJECTILE", anim = 51, color = { 0.46, 0.84, 1.00 }, verb = "zaps with Chain Lightning",castModel = 166488, projModel = 166497, projScale = 1.25, impactModel = 165780, impactScale = 1.25 },
+                { name = "Feral Spirit",    icon = "Interface\\Icons\\Spell_Nature_SpiritWolf",     kind = "BURST",      anim = 53, color = { 1.00, 0.68, 0.22 }, verb = "unleashes Feral Spirit on",castModel = 166488, impactModel = 165619, impactScale = 1.20 },
+            },
+        },
+        f2 = {
+            name = "Bolvar", color = "|cFF5599FF", displayId = 5566, camScale = 0.88, posZ = -0.05,
+            icon = "Interface\\Icons\\INV_BannerPVP_02", verbs = { "smites", "shield-slams", "judges" },
+            abilities = {
+                { name = "Crusader Strike", icon = "Interface\\Icons\\Spell_Holy_SealOfMight", kind = "MELEE",      anim = 16, color = { 1.00, 0.86, 0.36 }, verb = "strikes",                    impactModel = 166325, impactScale = 1.25 },
+                { name = "Holy Smite",      icon = "Interface\\Icons\\Spell_Holy_HolySmite",   kind = "PROJECTILE", anim = 51, color = { 1.00, 0.92, 0.46 }, verb = "smites with Holy Light",     castModel = 166334, projModel = 166333, projScale = 1.20, impactModel = 166328, impactScale = 1.25 },
+                { name = "Avenging Wrath",  icon = "Interface\\Icons\\Spell_Holy_InnerFire",   kind = "BURST",      anim = 53, color = { 1.00, 0.84, 0.22 }, verb = "judges with Avenging Wrath", castModel = 166334, impactModel = 166782, impactScale = 1.30 },
+            },
+        },
+    },
+    {
+        id = 5,
+        f1 = {
+            name = "Kel'Thuzad", color = "|cFF99CCFF", displayId = 15945, camScale = 0.92, posZ = -0.04,
+            icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", verbs = { "Frostbolts", "Shadow-Fissures", "chills" },
+            abilities = {
+                { name = "Frostbolt",      icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", kind = "PROJECTILE", anim = 51, color = { 0.46, 0.84, 1.00 }, verb = "hurls Frostbolt at",          castModel = 166378, projModel = 166377, projScale = 1.20, impactModel = 166371, impactScale = 1.25 },
+                { name = "Shadow Bolt",    icon = "Interface\\Icons\\Spell_Shadow_ShadowBolt", kind = "PROJECTILE", anim = 51, color = { 0.74, 0.40, 1.00 }, verb = "blasts Shadow Bolt at",       castModel = 166805, projModel = 165891, projScale = 1.20, impactModel = 166799, impactScale = 1.25 },
+                { name = "Shadow Fissure", icon = "Interface\\Icons\\Spell_Frost_IceStorm",    kind = "BURST",      anim = 53, color = { 0.68, 0.46, 1.00 }, verb = "shatters with Shadow Fissure",castModel = 166805, impactModel = 166791, impactScale = 1.45 },
+            },
+        },
+        f2 = {
+            name = "Jaina", color = "|cFF69CCF0", displayId = 2970, camScale = 0.86, posZ = -0.05,
+            icon = "Interface\\Icons\\Spell_Fire_FlameBolt", verbs = { "Blizzards", "Arcane-blasts", "Pyroblasts" },
+            abilities = {
+                { name = "Fireball",        icon = "Interface\\Icons\\Spell_Fire_FlameBolt",  kind = "PROJECTILE", anim = 51, color = { 1.00, 0.52, 0.20 }, verb = "casts Fireball at",         castModel = 166011, projModel = 166128, projScale = 1.20, impactModel = 166119, impactScale = 1.25 },
+                { name = "Arcane Missiles", icon = "Interface\\Icons\\Spell_Nature_StarFall", kind = "PROJECTILE", anim = 51, color = { 0.74, 0.54, 1.00 }, verb = "fires Arcane Missiles at",  castModel = 166805, projModel = 165573, projScale = 1.20, impactModel = 165578, impactScale = 1.25 },
+                { name = "Blizzard",        icon = "Interface\\Icons\\Spell_Frost_IceStorm",  kind = "BURST",      anim = 53, color = { 0.44, 0.86, 1.00 }, verb = "calls Blizzard upon",       castModel = 166378, impactModel = 165716, impactScale = 1.50 },
+            },
+        },
+    },
+}
+
+function Games:GetBattleMatchup(id)
+    return self.BATTLE_MATCHUPS[id or 1] or self.BATTLE_MATCHUPS[1]
+end
+
+function Games:FormatCard(card)
+    if not card or card == "??" then
+        return "|cFF888888[??]|r"
+    end
+    local rank = string.sub(card, 1, #card - 1)
+    local suit = string.sub(card, #card)
+    local info = self.SUIT_DISPLAY[suit] or { color = "|cFFFFFFFF" }
+    return info.color .. "[" .. rank .. suit .. "]|r"
+end
+
+function Games:FormatCardPlain(card)
+    if not card or card == "??" then return "[??]" end
+    return "[" .. card .. "]"
+end
+
+---------------------------------------------------------------------
+-- Blackjack Deck, Rules (Monte Carlo Verified Basic-Strategy Edges), & Scoring
+---------------------------------------------------------------------
+Games.BJ_RULES_ORDER = { "CASINO", "VEGAS", "CLASSIC" }
+Games.BJ_RULES = {
+    CASINO = {
+        id = "CASINO",
+        name = "Casino",
+        short = "Casino (~8.7%)",
+        edgeHint = "~8.7%",
+        payoutLabel = "1:1",
+        decks = 6,
+        hitSoft17 = true,
+        bjProfitMult = 1.0, -- 1:1 (2x total return)
+        dealerWinsLowTies = true, -- Dealer wins ties on 17-19 (20-21 push)
+        desc = "6-Deck | H17 | BJ 1:1 | House wins 17-19 ties (~8.7% basic / ~14% casual)",
+    },
+    VEGAS = {
+        id = "VEGAS",
+        name = "Vegas",
+        short = "Vegas (~2.6%)",
+        edgeHint = "~2.6%",
+        payoutLabel = "6:5",
+        decks = 6,
+        hitSoft17 = true,
+        bjProfitMult = 1.2, -- 6:5 (2.2x total return)
+        dealerWinsLowTies = false,
+        desc = "6-Deck | H17 | BJ 6:5 | Push all ties (~2.6% basic / ~7.5% casual)",
+    },
+    CLASSIC = {
+        id = "CLASSIC",
+        name = "Classic",
+        short = "Classic (~0.6%)",
+        edgeHint = "~0.6%",
+        payoutLabel = "3:2",
+        decks = 1,
+        hitSoft17 = false,
+        bjProfitMult = 1.5, -- 3:2 (2.5x total return)
+        dealerWinsLowTies = false,
+        desc = "1-Deck | S17 | BJ 3:2 | Push all ties (~0.6% basic / ~5.8% casual)",
+    },
+}
+
+function Games:GetBlackjackRules()
+    local id = (self.state and self.state.bjRules) or "CASINO"
+    return self.BJ_RULES[id] or self.BJ_RULES.CASINO
+end
+
+function Games:CycleBlackjackRules()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local cur = self.state.bjRules or "CASINO"
+    local nextId = self.BJ_RULES_ORDER[1]
+    for i = 1, #self.BJ_RULES_ORDER do
+        if self.BJ_RULES_ORDER[i] == cur then
+            nextId = self.BJ_RULES_ORDER[(i % #self.BJ_RULES_ORDER) + 1]
+            break
+        end
+    end
+    self.state.bjRules = nextId
+    FG:SaveSetting("bjRules", nextId)
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:ScoreBlackjackHand(cards)
+    local total = 0
+    local aces = 0
+    for i = 1, #cards do
+        local c = cards[i]
+        if c and c ~= "??" then
+            local rank = string.sub(c, 1, #c - 1)
+            if rank == "A" then
+                aces = aces + 1
+                total = total + 11
+            elseif rank == "K" or rank == "Q" or rank == "J" or rank == "10" then
+                total = total + 10
+            else
+                total = total + (tonumber(rank) or 0)
+            end
+        end
+    end
+    local softAces = aces
+    while total > 21 and softAces > 0 do
+        total = total - 10
+        softAces = softAces - 1
+    end
+    local isBlackjack = (#cards == 2 and total == 21)
+    return total, (softAces > 0), isBlackjack
+end
+
+local function CreateShuffledDeck(numDecks, excludeMap)
+    local deck = {}
+    local decks = math.max(1, numDecks or 1)
+    local usedCounts = {}
+    if excludeMap then
+        for card, cnt in pairs(excludeMap) do usedCounts[card] = cnt end
+    end
+    for _ = 1, decks do
+        for s = 1, #SUITS do
+            for r = 1, #RANKS do
+                local code = RANKS[r] .. SUITS[s]
+                if usedCounts[code] and usedCounts[code] > 0 then
+                    usedCounts[code] = usedCounts[code] - 1
+                else
+                    table.insert(deck, code)
+                end
+            end
+        end
+    end
+    for i = #deck, 2, -1 do
+        local j = math.random(i)
+        deck[i], deck[j] = deck[j], deck[i]
+    end
+    return deck
+end
+
+function Games:GetHouseNetCopper()
+    local houseNet = 0
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        if p.name ~= self.state.host then
+            houseNet = houseNet - (p.net or 0)
+        end
+    end
+    return houseNet
+end
+
+---------------------------------------------------------------------
+-- Configurable Deathroll, Poker, & Optional PvP Host Rake Settings
+---------------------------------------------------------------------
+Games.DEATHROLL_MAX_OPTIONS = { 0, 100, 500, 1000, 5000, 10000 }
+Games.RAKE_OPTIONS = { 0, 2, 5 }
+Games.POKER_STAKE_OPTIONS = { 5, 10, 20 }
+
+-- For Texas Hold'em, table buy-in is the stack size; ante & bet/raise step scale cleanly from it (default 10%, e.g. 10g table -> 1g ante & 1g raises!)
+function Games:GetPokerUnitCopper(buyInCopper, stakePct)
+    local base = buyInCopper or (self.state and self.state.betCopper) or 100000
+    local pct = stakePct or (self.state and self.state.pokerStakePct) or FG:GetSetting("pokerStakePct", 10)
+    if pct ~= 5 and pct ~= 10 and pct ~= 20 then pct = 10 end
+    return math.max(10, math.floor(base * pct / 100))
+end
+
+-- Amount debited at the start of a round (full buy-in for standard games; 1 ante for Texas Hold'em!)
+function Games:GetRoundEntryCopper()
+    if self.state and self.state.game == FG.GAMES.POKER then
+        return self:GetPokerUnitCopper()
+    end
+    return (self.state and self.state.betCopper) or 0
+end
+
+function Games:GetDeathrollStartMax()
+    local cfg = (self.state and self.state.deathrollStartCfg) or 0
+    if cfg and cfg > 0 then return cfg end
+    local gold = math.max(1, math.floor((self.state.betCopper or 100000) / 10000))
+    local startMax = math.max(100, math.min(10000, gold * 100))
+    if startMax < 1000 then startMax = 1000 end
+    return startMax
+end
+
+function Games:GetDeathrollMaxLabel()
+    local cfg = (self.state and self.state.deathrollStartCfg) or 0
+    if cfg == 0 then return "Auto (" .. self:GetDeathrollStartMax() .. ")" end
+    return tostring(cfg)
+end
+
+function Games:GetDeathrollModeLabel()
+    local mode = (self.state and self.state.deathrollMode) or "ELIM"
+    return (mode == "SUDDEN") and "Sudden Death" or "Last Man"
+end
+
+function Games:CycleDeathrollStartMax()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local cur = self.state.deathrollStartCfg or 0
+    local nextVal = self.DEATHROLL_MAX_OPTIONS[1]
+    for i = 1, #self.DEATHROLL_MAX_OPTIONS do
+        if self.DEATHROLL_MAX_OPTIONS[i] == cur then
+            nextVal = self.DEATHROLL_MAX_OPTIONS[(i % #self.DEATHROLL_MAX_OPTIONS) + 1]
+            break
+        end
+    end
+    self.state.deathrollStartCfg = nextVal
+    self.state.deathrollMax = self:GetDeathrollStartMax()
+    FG:SaveSetting("deathrollMax", nextVal)
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:ToggleDeathrollMode()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local nextMode = (self.state.deathrollMode == "SUDDEN") and "ELIM" or "SUDDEN"
+    self.state.deathrollMode = nextMode
+    FG:SaveSetting("deathrollMode", nextMode)
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:GetPokerMaxSeats()
+    return 9 -- Texas Hold'em uses 2*9 + 5 = 23 cards (effortlessly fits 1 standard 52-card deck!)
+end
+
+function Games:IsHostSeatedGame(gameId)
+    local gid = gameId or (self.state and self.state.game)
+    if gid == FG.GAMES.BLACKJACK then return false end -- Host is strictly the Dealer in Blackjack
+    if gid == FG.GAMES.SLOTS then return true end      -- Host can spin the Slot Machine right alongside everyone!
+    if gid == FG.GAMES.POKER then
+        return (self.state and self.state.pokerHostPlays) and true or false
+    end
+    return true
+end
+
+function Games:TogglePokerMaxDiscard()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local nextMax = ((self.state.pokerMaxDiscard or 3) == 3) and 5 or 3
+    self.state.pokerMaxDiscard = nextMax
+    FG:SaveSetting("pokerMaxDiscard", nextMax)
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:TogglePokerHostPlays()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local nextVal = not (self.state.pokerHostPlays and true or false)
+    self.state.pokerHostPlays = nextVal
+    FG:SaveSetting("pokerHostPlays", nextVal)
+    if self.state.game == FG.GAMES.POKER then
+        if nextVal then
+            if not self:GetPlayerEntry(self.state.host) then
+                self:AddPlayerInternal(self.state.host)
+            end
+        else
+            for i = #self.state.players, 1, -1 do
+                if self.state.players[i].name == self.state.host then
+                    table.remove(self.state.players, i)
+                end
+            end
+        end
+    end
+    self:RefreshPlayerBanks()
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:CyclePvpRake()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local cur = self.state.pvpRakePct or 0
+    local nextVal = self.RAKE_OPTIONS[1]
+    for i = 1, #self.RAKE_OPTIONS do
+        if self.RAKE_OPTIONS[i] == cur then
+            nextVal = self.RAKE_OPTIONS[(i % #self.RAKE_OPTIONS) + 1]
+            break
+        end
+    end
+    self.state.pvpRakePct = nextVal
+    FG:SaveSetting("pvpRakePct", nextVal)
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+-- Direct setter for modern segmented rule controls in the Lobby
+function Games:SetLobbyOption(key, value)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+
+    if key == "bjRules" then
+        for i = 1, #self.BJ_RULES_ORDER do
+            if self.BJ_RULES_ORDER[i] == value then
+                if self.state.bjRules == value then return end
+                self.state.bjRules = value
+                FG:SaveSetting("bjRules", value)
+                self:BroadcastState()
+                FG:FireCallback("STATE_UPDATED")
+                return
+            end
+        end
+    elseif key == "pvpRakePct" then
+        for i = 1, #self.RAKE_OPTIONS do
+            if self.RAKE_OPTIONS[i] == value then
+                if self.state.pvpRakePct == value then return end
+                self.state.pvpRakePct = value
+                FG:SaveSetting("pvpRakePct", value)
+                self:BroadcastState()
+                FG:FireCallback("STATE_UPDATED")
+                return
+            end
+        end
+    elseif key == "deathrollMax" then
+        for i = 1, #self.DEATHROLL_MAX_OPTIONS do
+            if self.DEATHROLL_MAX_OPTIONS[i] == value then
+                if self.state.deathrollStartCfg == value then return end
+                self.state.deathrollStartCfg = value
+                self.state.deathrollMax = self:GetDeathrollStartMax()
+                FG:SaveSetting("deathrollMax", value)
+                self:BroadcastState()
+                FG:FireCallback("STATE_UPDATED")
+                return
+            end
+        end
+    elseif key == "deathrollMode" then
+        if value == "ELIM" or value == "SUDDEN" then
+            if self.state.deathrollMode == value then return end
+            self.state.deathrollMode = value
+            FG:SaveSetting("deathrollMode", value)
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+        end
+    elseif key == "pokerHostPlays" then
+        local want = value and true or false
+        local cur = self.state.pokerHostPlays and true or false
+        if want ~= cur then
+            self:TogglePokerHostPlays()
+        end
+    elseif key == "pokerStakePct" then
+        for i = 1, #self.POKER_STAKE_OPTIONS do
+            if self.POKER_STAKE_OPTIONS[i] == value then
+                if self.state.pokerStakePct == value then return end
+                self.state.pokerStakePct = value
+                FG:SaveSetting("pokerStakePct", value)
+                self:RefreshPlayerBanks()
+                self:BroadcastState()
+                FG:FireCallback("STATE_UPDATED")
+                return
+            end
+        end
+    end
+end
+
+function Games:ComputePvpDistribution(potCopper, winnerCount)
+    local pct = math.max(0, math.min(10, self.state.pvpRakePct or 0))
+    local rake = math.floor(potCopper * pct / 100)
+    local distributable = math.max(0, potCopper - rake)
+    local share = (winnerCount > 0) and math.floor(distributable / winnerCount) or 0
+    local remainder = (winnerCount > 0) and (distributable - share * winnerCount) or 0
+    return distributable, share, remainder, rake
+end
+
+---------------------------------------------------------------------
+-- 5-Card Draw Poker Hand Evaluator (Full Standard Rankings + Kickers)
+---------------------------------------------------------------------
+local POKER_RANK_VAL = {
+    ["2"] = 2, ["3"] = 3, ["4"] = 4, ["5"] = 5, ["6"] = 6, ["7"] = 7, ["8"] = 8,
+    ["9"] = 9, ["10"] = 10, ["J"] = 11, ["Q"] = 12, ["K"] = 13, ["A"] = 14,
+}
+local POKER_RANK_NAME = {
+    [2] = "2", [3] = "3", [4] = "4", [5] = "5", [6] = "6", [7] = "7", [8] = "8",
+    [9] = "9", [10] = "10", [11] = "J", [12] = "Q", [13] = "K", [14] = "A",
+}
+local POKER_RANK_PLURAL = {
+    [2] = "2s", [3] = "3s", [4] = "4s", [5] = "5s", [6] = "6s", [7] = "7s", [8] = "8s",
+    [9] = "9s", [10] = "10s", [11] = "Jacks", [12] = "Queens", [13] = "Kings", [14] = "Aces",
+}
+
+local function PackPokerScore(category, k1, k2, k3, k4, k5)
+    return (((((category * 15 + (k1 or 0)) * 15 + (k2 or 0)) * 15 + (k3 or 0)) * 15 + (k4 or 0)) * 15 + (k5 or 0))
+end
+
+function Games:EvaluatePokerHand(cards)
+    if not cards or #cards < 5 then
+        return { rank = 0, score = 0, label = "Waiting..." }
+    end
+    for i = 1, 5 do
+        if not cards[i] or cards[i] == "??" then
+            return { rank = 0, score = 0, label = "Hidden" }
+        end
+    end
+
+    local vals, counts, suitCounts = {}, {}, {}
+    for i = 1, 5 do
+        local c = cards[i]
+        local rStr = string.sub(c, 1, #c - 1)
+        local sStr = string.sub(c, #c)
+        local v = POKER_RANK_VAL[rStr] or 2
+        vals[i] = v
+        counts[v] = (counts[v] or 0) + 1
+        suitCounts[sStr] = (suitCounts[sStr] or 0) + 1
+    end
+
+    table.sort(vals, function(a, b) return a > b end)
+
+    local isFlush = false
+    for _, sc in pairs(suitCounts) do
+        if sc == 5 then isFlush = true; break end
+    end
+
+    local groups = {}
+    for v, cnt in pairs(counts) do
+        table.insert(groups, { v = v, cnt = cnt })
+    end
+    table.sort(groups, function(a, b)
+        if a.cnt ~= b.cnt then return a.cnt > b.cnt end
+        return a.v > b.v
+    end)
+
+    local isStraight = false
+    local straightHigh = vals[1]
+    if #groups == 5 then
+        if vals[1] - vals[5] == 4 then
+            isStraight = true
+            straightHigh = vals[1]
+        elseif vals[1] == 14 and vals[2] == 5 and vals[3] == 4 and vals[4] == 3 and vals[5] == 2 then
+            isStraight = true
+            straightHigh = 5
+        end
+    end
+
+    if isStraight and isFlush then
+        if straightHigh == 14 then
+            return { rank = 9, score = PackPokerScore(9, 14), label = "ROYAL FLUSH!" }
+        end
+        return { rank = 8, score = PackPokerScore(8, straightHigh), label = "Straight Flush (" .. POKER_RANK_NAME[straightHigh] .. " hi)" }
+    elseif groups[1].cnt == 4 then
+        return { rank = 7, score = PackPokerScore(7, groups[1].v, groups[2].v), label = "Four of a Kind (" .. POKER_RANK_PLURAL[groups[1].v] .. ")" }
+    elseif groups[1].cnt == 3 and groups[2] and groups[2].cnt == 2 then
+        return { rank = 6, score = PackPokerScore(6, groups[1].v, groups[2].v), label = "Full House (" .. POKER_RANK_PLURAL[groups[1].v] .. ")" }
+    elseif isFlush then
+        return { rank = 5, score = PackPokerScore(5, vals[1], vals[2], vals[3], vals[4], vals[5]), label = "Flush (" .. POKER_RANK_NAME[vals[1]] .. " hi)" }
+    elseif isStraight then
+        return { rank = 4, score = PackPokerScore(4, straightHigh), label = "Straight (" .. POKER_RANK_NAME[straightHigh] .. " hi)" }
+    elseif groups[1].cnt == 3 then
+        return { rank = 3, score = PackPokerScore(3, groups[1].v, groups[2].v, groups[3].v), label = "Three of a Kind (" .. POKER_RANK_PLURAL[groups[1].v] .. ")" }
+    elseif groups[1].cnt == 2 and groups[2] and groups[2].cnt == 2 then
+        return { rank = 2, score = PackPokerScore(2, groups[1].v, groups[2].v, groups[3].v), label = "Two Pair (" .. POKER_RANK_PLURAL[groups[1].v] .. " & " .. POKER_RANK_PLURAL[groups[2].v] .. ")" }
+    elseif groups[1].cnt == 2 then
+        return { rank = 1, score = PackPokerScore(1, groups[1].v, groups[2].v, groups[3].v, groups[4].v), label = "Pair of " .. POKER_RANK_PLURAL[groups[1].v] }
+    else
+        return { rank = 0, score = PackPokerScore(0, vals[1], vals[2], vals[3], vals[4], vals[5]), label = POKER_RANK_NAME[vals[1]] .. " High" }
+    end
+end
+
+local function ChooseSimHoldemAction(p, poker, betStep)
+    local hole = p.cards or {}
+    local board = (poker and poker.board) or {}
+    local toCall = math.max(0, (poker and poker.currentBet or 0) - (p.streetBet or 0))
+    local canRaise = ((poker and poker.streetRaises or 0) < 2) and ((p.bankCopper or 0) >= (toCall + betStep))
+    local canCall = (toCall > 0) and ((p.bankCopper or 0) > 0)
+
+    local strength = 0 -- 0..10 scale
+    if #board == 0 and #hole == 2 then
+        local v1 = POKER_RANK_VAL[string.sub(hole[1], 1, #hole[1] - 1)] or 2
+        local v2 = POKER_RANK_VAL[string.sub(hole[2], 1, #hole[2] - 1)] or 2
+        local suited = (string.sub(hole[1], #hole[1]) == string.sub(hole[2], #hole[2]))
+        if v1 == v2 then
+            strength = (v1 >= 10) and 8 or 6
+        elseif math.max(v1, v2) >= 13 and math.min(v1, v2) >= 10 then
+            strength = suited and 7 or 6
+        elseif math.max(v1, v2) >= 12 or suited then
+            strength = 4
+        else
+            strength = 2
+        end
+    else
+        local ev = Games:EvaluateBestHoldemHand(hole, board)
+        if ev.rank >= 4 then strength = 9
+        elseif ev.rank >= 2 then strength = 7
+        elseif ev.rank == 1 then strength = 5
+        else strength = 2 end
+    end
+
+    local rng = math.random(1, 100)
+    if toCall == 0 then
+        if canRaise and (strength >= 7 or (strength >= 5 and rng <= 35) or rng <= 12) then
+            return "BET"
+        end
+        return "CHECK"
+    else
+        if canRaise and (strength >= 8 or (strength >= 6 and rng <= 25)) then
+            return "RAISE"
+        elseif canCall and (strength >= 4 or (strength >= 2 and rng <= 45)) then
+            return "CALL"
+        end
+        return "FOLD"
+    end
+end
+
+function Games:EvaluateBestHoldemHand(hole, board)
+    local all = {}
+    for i = 1, #(hole or {}) do
+        if hole[i] and hole[i] ~= "??" then table.insert(all, hole[i]) end
+    end
+    for i = 1, #(board or {}) do
+        if board[i] and board[i] ~= "??" then table.insert(all, board[i]) end
+    end
+
+    if #all < 5 then
+        if #all == 2 then
+            local v1 = POKER_RANK_VAL[string.sub(all[1], 1, #all[1] - 1)] or 2
+            local v2 = POKER_RANK_VAL[string.sub(all[2], 1, #all[2] - 1)] or 2
+            local hi, lo = math.max(v1, v2), math.min(v1, v2)
+            local suited = (string.sub(all[1], #all[1]) == string.sub(all[2], #all[2]))
+            if hi == lo then
+                return { rank = 1, score = hi, label = "Pocket " .. POKER_RANK_PLURAL[hi] .. "!" }
+            end
+            return { rank = 0, score = hi, label = POKER_RANK_NAME[hi] .. "-" .. POKER_RANK_NAME[lo] .. (suited and " Suited" or " Offsuit") }
+        end
+        return { rank = 0, score = 0, label = "Waiting..." }
+    end
+
+    if #all == 5 then
+        return self:EvaluatePokerHand(all)
+    end
+
+    -- Exact best 5-card hand out of 6 or 7 cards (C(7,5) = 21 combos)
+    local best = nil
+    local n = #all
+    for a = 1, n - 4 do
+        for b = a + 1, n - 3 do
+            for c = b + 1, n - 2 do
+                for d = c + 1, n - 1 do
+                    for e = d + 1, n do
+                        local ev = self:EvaluatePokerHand({ all[a], all[b], all[c], all[d], all[e] })
+                        if not best or ev.score > best.score then
+                            best = ev
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best or { rank = 0, score = 0, label = "High Card" }
+end
+
+local function SpinWeightedSlotSymbol()
+    local roll = math.random(1, 100)
+    local acc = 0
+    for i = 1, #Games.SLOT_SYMBOLS do
+        acc = acc + Games.SLOT_SYMBOLS[i].weight
+        if roll <= acc then return i end
+    end
+    return 1
+end
+
+function Games:EvaluateSlots(r1, r2, r3)
+    local s1 = self.SLOT_SYMBOLS[r1]
+    local s2 = self.SLOT_SYMBOLS[r2]
+    local s3 = self.SLOT_SYMBOLS[r3]
+    if not (s1 and s2 and s3) then return 0, "No match" end
+    if r1 == r2 and r2 == r3 then
+        if r1 == 6 then return s1.mult3, "JACKPOT 3x Crown (15x)" end
+        return s1.mult3, "3x " .. s1.label .. " (" .. s1.mult3 .. "x)"
+    elseif r1 == r2 or r1 == r3 then
+        return 1.5, "Pair of " .. s1.label .. " (1.5x)"
+    elseif r2 == r3 then
+        return 1.5, "Pair of " .. s2.label .. " (1.5x)"
+    end
+    return 0, "No match (need 2+)"
+end
+
+---------------------------------------------------------------------
+-- Session State, Table Pinning, & Reload Persistence
+---------------------------------------------------------------------
+function Games:CreateEmptyState()
+    local savedGame = FG:GetSetting("lastGame", FG.GAMES.BLACKJACK)
+    if not FG.GAME_INFO[savedGame] then savedGame = FG.GAMES.BLACKJACK end
+    return {
+        tableId = 0,
+        sessionId = 0,
+        rev = 0,
+        host = nil,
+        game = savedGame,
+        phase = FG.PHASE.IDLE,
+        betCopper = FG:GetSetting("defaultBetCopper", 100000),
+        players = {},
+        dealer = { cards = {}, revealHole = false },
+        turnIndex = 0,
+        deathrollMax = 1000,
+        deathrollStartCfg = FG:GetSetting("deathrollMax", 0),
+        deathrollMode = FG:GetSetting("deathrollMode", "ELIM"),
+        deathrollOpener = 0,
+        deathrollLast = nil,
+        battleMatchup = FG:GetSetting("battleMatchup", 1),
+        battle = nil,
+        poker = nil, -- { street, board = {}, currentBet = 0, streetRaises = 0, betStep = 0 }
+        spectators = {},
+        finishBanner = "",
+        bjRules = FG:GetSetting("bjRules", "CASINO"),
+        pokerMaxDiscard = FG:GetSetting("pokerMaxDiscard", 3),
+        pokerHostPlays = FG:GetSetting("pokerHostPlays", true),
+        pokerStakePct = FG:GetSetting("pokerStakePct", 10),
+        pvpRakePct = FG:GetSetting("pvpRakePct", 0),
+        rakeCopper = 0,
+        potCopper = 0,
+        summaryLines = {},
+        ledgerRecorded = false,
+    }
+end
+
+Games.state = Games:CreateEmptyState()
+Games._deck = {}
+Games._pokerDiscards = {}
+Games._lastAcceptedRev = 0
+Games._myPrivatePokerHand = nil -- { tableId, sessionId, cards = { ... } }
+Games._hostDisconnectPending = false
+Games._localAgreedMaxCopper = 0
+
+Games.cashoutRequests = {} -- [fullName] = timestamp (priority queue from inbound whispers!)
+Games.closingCashoutMode = false
+
+local function BuildRollPattern()
+    local tmpl = _G.RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)"
+    -- Handle both standard (%s/%d) and positional (%1$s/%2$d) WoW global strings cleanly!
+    local pat = tmpl:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+    pat = pat:gsub("%%%%%d+%%%$s", "(.+)")
+    pat = pat:gsub("%%%%s", "(.+)")
+    pat = pat:gsub("%%%%%d+%%%$d", "([%%d,]+)")
+    pat = pat:gsub("%%%%d", "([%%d,]+)")
+    return "^" .. pat .. "$"
+end
+
+function Games:Init()
+    self.state = self:CreateEmptyState()
+    self._rollPattern = BuildRollPattern()
+
+    -- Listen for native WoW server /roll messages AND inbound "cash out" whispers!
+    self.rollFrame = CreateFrame("Frame", "GambleMateRollFrame")
+    self.rollFrame:RegisterEvent("CHAT_MSG_SYSTEM")
+    self.rollFrame:RegisterEvent("CHAT_MSG_WHISPER")
+    self.rollFrame:SetScript("OnEvent", function(_, event, msg, sender)
+        if event == "CHAT_MSG_SYSTEM" and msg then
+            self:OnSystemChatRoll(msg)
+        elseif event == "CHAT_MSG_WHISPER" and msg and sender then
+            self:OnInboundWhisper(msg, sender)
+        end
+    end)
+
+    -- Register addon message handlers
+    FG.Comm:RegisterHandler("STATE", function(sender, payload)
+        self:OnReceiveState(sender, payload)
+    end)
+
+    FG.Comm:RegisterHandler("HAND", function(sender, payload)
+        self:OnReceivePrivateHand(sender, payload)
+    end)
+
+    FG.Comm:RegisterHandler("JOIN", function(sender)
+        if self:IsHost() then self:HandlePlayerJoin(sender) end
+    end)
+
+    FG.Comm:RegisterHandler("LEAVE", function(sender)
+        if self:IsHost() then self:HandlePlayerLeave(sender) end
+    end)
+
+    FG.Comm:RegisterHandler("ACT", function(sender, payload)
+        if self:IsHost() then self:HandlePlayerAction(sender, payload) end
+    end)
+
+    FG.Comm:RegisterHandler("SIDE", function(sender, payload)
+        if self:IsHost() then self:HandlePickSide(sender, tonumber(payload)) end
+    end)
+
+    FG.Comm:RegisterHandler("VOTE", function(sender, payload)
+        if self:IsHost() then self:HandleNextRoundVote(sender, payload) end
+    end)
+
+    FG.Comm:RegisterHandler("HOST_END", function(sender, payload)
+        if self.state.host and FG:NormalizeName(sender) == self.state.host then
+            local tid = tonumber(payload)
+            if tid and tid > 0 and self.state.tableId and self.state.tableId ~= tid then
+                return
+            end
+            self:ResetLocalState()
+            FG:Print(FG:ShortName(sender) .. " closed the gambling table. Any remaining Table Bank balances are safely preserved in your Ledger.")
+            FG:FireCallback("STATE_UPDATED")
+        end
+    end)
+
+    FG:RegisterCallback("LEFT_GROUP", function()
+        if not FG.simMode and self:HasActiveSession() then
+            -- Never wipe Bank/Journal balances — only close the active table view!
+            self:ClearPersistedSession()
+            self:ResetLocalState()
+            FG:Print("Left group — table closed. Any Table Bank stacks remain safely saved in your Ledger/Bank.")
+            FG:FireCallback("STATE_UPDATED")
+        end
+    end)
+
+    FG:RegisterCallback("GROUP_CHANGED", function()
+        if FG.simMode then return end
+        -- Roster grace period (5s): prevents false disconnects when UnitName briefly returns "Unknown" during zoning!
+        if self.state.host and not self:IsHost() and not FG:IsPlayerInGroup(self.state.host) then
+            if not self._hostDisconnectPending then
+                self._hostDisconnectPending = true
+                local expectedHost = self.state.host
+                local expectedTable = self.state.tableId
+                FG:After(5.0, function()
+                    self._hostDisconnectPending = false
+                    if not FG.simMode and self.state.host == expectedHost and self.state.tableId == expectedTable and not FG:IsPlayerInGroup(expectedHost) then
+                        FG:Print("Host " .. FG:ShortName(expectedHost) .. " left the group. Table closed (Bank/Ledger preserved).")
+                        self:ResetLocalState()
+                        FG:FireCallback("STATE_UPDATED")
+                    end
+                end)
+            end
+        end
+    end)
+
+    -- Recover Host's saved table if Host just reloaded mid-session while still in group!
+    FG:After(1.5, function()
+        self:RestoreHostSessionIfNeeded()
+    end)
+end
+
+function Games:PersistActiveSession()
+    if FG.simMode then return end
+    local db = FG:GetCharDB()
+    if not db then return end
+    if self:IsHost() and self:HasActiveSession() then
+        local s = self.state
+        -- Persist LOBBY or PAYOUT state cleanly (if PLAYING was interrupted by /reload, restore to LOBBY safely — Bank is already intact!)
+        local playerNames = {}
+        for i = 1, #(s.players or {}) do
+            table.insert(playerNames, { name = s.players[i].name, side = s.players[i].side or 1 })
+        end
+        db.activeSession = {
+            tableId = s.tableId,
+            sessionId = s.sessionId,
+            rev = s.rev,
+            game = s.game,
+            betCopper = s.betCopper,
+            bjRules = s.bjRules,
+            deathrollStartCfg = s.deathrollStartCfg,
+            deathrollMode = s.deathrollMode,
+            battleMatchup = s.battleMatchup,
+            pokerMaxDiscard = s.pokerMaxDiscard,
+            pokerHostPlays = s.pokerHostPlays,
+            pvpRakePct = s.pvpRakePct,
+            players = playerNames,
+        }
+    else
+        db.activeSession = nil
+    end
+end
+
+function Games:ClearPersistedSession()
+    if FG.simMode then return end
+    local db = FG:GetCharDB()
+    if db then db.activeSession = nil end
+end
+
+function Games:RestoreHostSessionIfNeeded()
+    if FG.simMode or not FG:IsInActiveGroup() or self:HasActiveSession() then return end
+    local db = FG:GetCharDB()
+    local saved = db and db.activeSession
+    if not saved or not saved.tableId then return end
+
+    self.state = self:CreateEmptyState()
+    self.state.tableId = saved.tableId
+    self.state.sessionId = saved.sessionId or saved.tableId
+    self.state.rev = (saved.rev or 0) + 1
+    self.state.host = FG:GetMyFullName()
+    self.state.game = saved.game or self.state.game
+    self.state.phase = FG.PHASE.LOBBY
+    self.state.betCopper = saved.betCopper or self.state.betCopper
+    self.state.bjRules = saved.bjRules or self.state.bjRules
+    self.state.deathrollStartCfg = saved.deathrollStartCfg or 0
+    self.state.deathrollMode = saved.deathrollMode or "ELIM"
+    self.state.battleMatchup = saved.battleMatchup or 1
+    self.state.pokerMaxDiscard = saved.pokerMaxDiscard or 3
+    self.state.pokerHostPlays = saved.pokerHostPlays and true or false
+    self.state.pvpRakePct = saved.pvpRakePct or 0
+    self.state.deathrollMax = self:GetDeathrollStartMax()
+
+    for i = 1, #(saved.players or {}) do
+        local sp = saved.players[i]
+        if sp.name and (FG:IsMe(sp.name) or FG:IsPlayerInGroup(sp.name)) then
+            local p = self:AddPlayerInternal(sp.name)
+            if p then p.side = sp.side or 1 end
+        end
+    end
+    self:RefreshPlayerBanks()
+    self:BroadcastState()
+    FG:Print(FG.COLORS.GREEN .. "Restored your active Gamble Mate table & Table Bank balances after reload!|r")
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:ResetLocalState()
+    local prevBet = (self.state and self.state.betCopper) or FG:GetSetting("defaultBetCopper", 100000)
+    local prevGame = (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.BLACKJACK)
+    self.state = self:CreateEmptyState()
+    self.state.betCopper = prevBet
+    self.state.game = prevGame
+    self._deck = {}
+    self._pokerDiscards = {}
+    self._lastAcceptedRev = 0
+    self._myPrivatePokerHand = nil
+    self._localAgreedMaxCopper = 0
+end
+
+function Games:HasActiveSession()
+    return self.state and self.state.host ~= nil and self.state.phase ~= FG.PHASE.IDLE
+end
+
+function Games:IsHost()
+    return self.state and self.state.host ~= nil and FG:IsMe(self.state.host)
+end
+
+function Games:GetPlayerEntry(name)
+    local norm = FG:NormalizeName(name)
+    if not norm then return nil, nil end
+    for i = 1, #self.state.players do
+        if self.state.players[i].name == norm then
+            return self.state.players[i], i
+        end
+    end
+    return nil, nil
+end
+
+function Games:GetMyPlayerEntry()
+    return self:GetPlayerEntry(FG:GetMyFullName())
+end
+
+function Games:GetCurrentTurnPlayer()
+    local idx = self.state.turnIndex
+    if idx and idx >= 1 and idx <= #self.state.players then
+        return self.state.players[idx]
+    end
+    return nil
+end
+
+function Games:IsMyTurn()
+    local p = self:GetCurrentTurnPlayer()
+    return p ~= nil and FG:IsMe(p.name)
+end
+
+---------------------------------------------------------------------
+-- Table Bank Sync & Host Liquidity / Exposure Checks
+---------------------------------------------------------------------
+function Games:RefreshPlayerBanks()
+    if not self.state then return end
+    local entry = self:GetRoundEntryCopper()
+    local isHost = self:IsHost()
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        if isHost then
+            if p.name == self.state.host then
+                p.bankCopper = (GetMoney and GetMoney()) or 0
+            else
+                p.bankCopper = FG.Ledger and FG.Ledger:GetBankBalance(p.name) or 0
+            end
+        end
+        if self.state.phase == FG.PHASE.LOBBY then
+            p.bet = entry
+            p.paidBet = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+            p.collectedCopper = p.paidBet and entry or math.max(0, p.bankCopper or 0)
+        end
+    end
+    self:RecalcPot()
+end
+
+function Games:DepositToBank(playerName, copperReceived, note)
+    if not self:IsHost() then return false end
+    local norm = FG:NormalizeName(playerName)
+    if not norm or FG:IsMe(norm) then return false end
+    copperReceived = math.floor(tonumber(copperReceived) or 0)
+    if copperReceived <= 0 then return false end
+
+    FG.Ledger:AdjustBank(norm, copperReceived, "DEPOSIT", self.state.sessionId or 0, note or "Table Bank deposit")
+
+    -- Auto-seat player if they aren't seated yet (in Lobby or Payout)
+    if self.state.phase == FG.PHASE.LOBBY or self.state.phase == FG.PHASE.PAYOUT then
+        if not self:GetPlayerEntry(norm) then
+            local p = self:AddPlayerInternal(norm)
+            if p and self.state.phase == FG.PHASE.PAYOUT then
+                p.status = "NEXT"
+                p.resultText = "Deposited"
+                p.payoutPaid = true
+            end
+            for i = #(self.state.spectators or {}), 1, -1 do
+                if self.state.spectators[i] == norm then
+                    table.remove(self.state.spectators, i)
+                end
+            end
+        end
+    end
+
+    self:RefreshPlayerBanks()
+    FG:PlaySound("COIN")
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+    return true
+end
+
+function Games:OnInboundWhisper(msg, sender)
+    if FG.simMode then return end
+    if not self:IsHost() or not self:HasActiveSession() then return end
+    local lower = tostring(msg or ""):lower()
+    if not (lower:find("cash out", 1, true) or lower:find("cashout", 1, true) or lower:match("^%s*cash%s*$") or lower:find("withdraw", 1, true)) then
+        return
+    end
+    local norm = FG:NormalizeName(sender)
+    if not norm or FG:IsMe(norm) then return end
+    local bal = FG.Ledger and FG.Ledger:GetBankBalance(norm) or 0
+    if bal <= 0 then return end
+
+    self.cashoutRequests[norm] = (GetTime and GetTime()) or 1
+    FG:PlaySound("COIN")
+    FG:Print(FG.COLORS.GOLD .. FG:ShortName(norm) .. " whispered to CASH OUT (" .. FG:FormatMoney(bal) .. ")!|r Click " .. FG.COLORS.GREEN .. "'Cash Out " .. FG:ShortName(norm) .. "'|r or type " .. FG.COLORS.BLUE .. "/gmate pay|r to open trade!")
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:CashOutFromBank(playerName, copperPaid, note)
+    if not self:IsHost() then return false end
+    local norm = FG:NormalizeName(playerName)
+    if not norm or FG:IsMe(norm) then return false end
+    copperPaid = math.floor(tonumber(copperPaid) or 0)
+    if copperPaid <= 0 then return false end
+
+    local newBal = FG.Ledger:AdjustBank(norm, -copperPaid, "CASHOUT", self.state.sessionId or 0, note or "Table Bank cash-out")
+    if newBal <= 0 then
+        self.cashoutRequests[norm] = nil
+    end
+    self:RefreshPlayerBanks()
+    FG:PlaySound("COIN")
+
+    -- If we are closing the table and cashing out players one by one, advance cleanly!
+    if self.closingCashoutMode then
+        local nextAcct = self:GetNextBankCashoutAccount()
+        if not nextAcct then
+            self.closingCashoutMode = false
+            FG:Print(FG.COLORS.GREEN .. "All players cashed out — closing table!|r")
+            self:CloseTable(true)
+            return true
+        else
+            FG:Print(FG.COLORS.GOLD .. "Next Cash Out:|r " .. FG:ShortName(nextAcct.name) .. " (" .. FG:FormatMoney(nextAcct.balance) .. ") — click Close or Cash Out to trade next!")
+        end
+    end
+
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+    return true
+end
+
+function Games:GetHostLiquidityStatus()
+    local hostGold = FG.simMode and 50000000 or ((GetMoney and GetMoney()) or 0) -- 5,000g virtual bankroll in Sim Mode
+    local obligations = (FG.Ledger and FG.Ledger:GetTotalBankLiability()) or 0
+    local freeGold = hostGold - obligations
+    local bet = (self.state and self.state.betCopper) or 0
+    local readyCount = #(self:GetReadyPlayers())
+    local maxExposure = 0
+    if self.state and self.state.game == FG.GAMES.SLOTS then
+        maxExposure = readyCount * bet * 14 -- 15x Crown minus 1x bet already debited
+    elseif self.state and self.state.game == FG.GAMES.BLACKJACK then
+        maxExposure = readyCount * bet * 3 -- worst-case double / blackjack
+    end
+    return {
+        hostGold = hostGold,
+        obligations = obligations,
+        freeGold = freeGold,
+        maxExposure = maxExposure,
+        canCover = (freeGold >= maxExposure),
+    }
+end
+
+function Games:GetBattleImpliedPayouts()
+    local st = self.state
+    if not st then return { c1 = 0, c2 = 0, pot = 0, mult1 = 0, mult2 = 0, pay1 = 0, pay2 = 0 } end
+    local ready = self:GetReadyPlayers()
+    local c1, c2 = 0, 0
+    for i = 1, #ready do
+        if ready[i].side == 2 then c2 = c2 + 1 else c1 = c1 + 1 end
+    end
+    local bet = st.betCopper or 0
+    local pot = (c1 + c2) * bet
+    local dist = self:ComputePvpDistribution(pot, 1)
+    local pay1 = (c1 > 0) and math.floor(dist / c1) or 0
+    local pay2 = (c2 > 0) and math.floor(dist / c2) or 0
+    local mult1 = (bet > 0 and pay1 > 0) and (pay1 / bet) or 0
+    local mult2 = (bet > 0 and pay2 > 0) and (pay2 / bet) or 0
+    return { c1 = c1, c2 = c2, pot = pot, mult1 = mult1, mult2 = mult2, pay1 = pay1, pay2 = pay2 }
+end
+
+---------------------------------------------------------------------
+-- Host Controls
+---------------------------------------------------------------------
+function Games:ClaimHost(gameId, betCopper)
+    if not FG:IsInActiveGroup() then
+        FG:PrintError("You must be in a Party or Raid to host a gambling table.")
+        return false
+    end
+
+    -- Strictly block hijacking any other host's active table in ANY phase!
+    if self.state.host and not FG:IsMe(self.state.host) and self.state.phase ~= FG.PHASE.IDLE then
+        FG:PrintError(FG:ShortName(self.state.host) .. " is already hosting an active table.")
+        return false
+    end
+
+    local chosenGame = gameId or (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.BLACKJACK)
+    if not FG.GAME_INFO[chosenGame] then chosenGame = FG.GAMES.BLACKJACK end
+    local chosenBet = betCopper or (self.state and self.state.betCopper) or FG:GetSetting("defaultBetCopper", 100000)
+    if chosenBet < 100 then chosenBet = 100 end
+
+    FG:SaveSetting("lastGame", chosenGame)
+    FG:SaveSetting("defaultBetCopper", chosenBet)
+
+    local prevPlayers = (self:IsHost() and self.state.players) or nil
+    local prevTableId = (self:IsHost() and self.state.tableId and self.state.tableId > 0) and self.state.tableId or nil
+    local prevRev = (self:IsHost() and self.state.rev) or 0
+
+    self.state = self:CreateEmptyState()
+    self.state.tableId = prevTableId or math.floor((time and time() or 1000) * 100 + math.random(10, 99))
+    self.state.sessionId = math.floor((time and time() or 1000) * 100 + math.random(10, 99))
+    self.state.rev = prevRev + 1
+    self.state.host = FG:GetMyFullName()
+    self.state.game = chosenGame
+    self.state.phase = FG.PHASE.LOBBY
+    self.state.betCopper = chosenBet
+    self.state.deathrollMax = self:GetDeathrollStartMax()
+    local savedMatchup = FG:GetSetting("battleMatchup", 1)
+    if savedMatchup < 1 or savedMatchup > #self.BATTLE_MATCHUPS then savedMatchup = 1 end
+    self.state.battleMatchup = savedMatchup
+    self._deck = {}
+    self._pokerDiscards = {}
+    self._myPrivatePokerHand = nil
+
+    if self:IsHostSeatedGame(chosenGame) then
+        self:AddPlayerInternal(self.state.host)
+    end
+
+    -- Preserve seated group players when returning to Lobby (their Bank stacks stay 100% intact!)
+    if prevPlayers then
+        for i = 1, #prevPlayers do
+            local nm = prevPlayers[i].name
+            if nm ~= self.state.host and FG:IsPlayerInGroup(nm) then
+                local p = self:AddPlayerInternal(nm)
+                if p then p.side = prevPlayers[i].side or 1 end
+            end
+        end
+    end
+
+    -- Also auto-seat anyone in the group who already has gold sitting in your Table Bank!
+    if FG.Ledger then
+        local accts = FG.Ledger:GetSortedBankAccounts()
+        for i = 1, #accts do
+            if accts[i].balance > 0 and FG:IsPlayerInGroup(accts[i].name) then
+                self:AddPlayerInternal(accts[i].name)
+            end
+        end
+    end
+
+    -- In Solo Simulator Mode, populate simulated bots and seed their virtual Table Bank stacks once!
+    if FG.simMode then
+        for i = 1, #FG.SIM_BOTS do
+            local b = FG.SIM_BOTS[i]
+            if b.defaultPaid and FG.Ledger:GetBankBalance(b.fullName) == 0 then
+                FG.Ledger:AdjustBank(b.fullName, chosenBet * 10, "DEPOSIT", self.state.sessionId, "Sim Bot starting stack")
+            end
+            self:AddPlayerInternal(b.fullName)
+        end
+    end
+
+    self:RefreshPlayerBanks()
+    self:BroadcastState()
+
+    if not prevTableId then
+        local info = FG.GAME_INFO[chosenGame]
+        FG.Comm:SendGroupChat(string.format(
+            "[Gamble Mate] %s is hosting %s (%s bet)! Deposit gold to Host's Table Bank to play.",
+            FG:ShortName(self.state.host),
+            info and info.name or chosenGame,
+            FG:FormatMoneyPlain(chosenBet)
+        ))
+    end
+    FG:FireCallback("STATE_UPDATED")
+    return true
+end
+
+function Games:HostChangeBuyIn(newBetCopper)
+    if not self:IsHost() or not self:HasActiveSession() then return false end
+    if self.state.phase ~= FG.PHASE.PAYOUT and self.state.phase ~= FG.PHASE.LOBBY then
+        FG:PrintError("You can only change the buy-in between rounds or in the Lobby.")
+        return false
+    end
+
+    newBetCopper = math.floor(tonumber(newBetCopper) or 0)
+    if newBetCopper < 100 then
+        FG:PrintError("Minimum buy-in is 1s.")
+        return false
+    end
+    if newBetCopper > 10000000000 then newBetCopper = 10000000000 end
+
+    local oldBet = self.state.betCopper or 0
+    if newBetCopper == oldBet then return true end
+
+    local dir = (newBetCopper > oldBet) and "raised" or "lowered"
+    self.state.betCopper = newBetCopper
+    FG:SaveSetting("defaultBetCopper", newBetCopper)
+
+    -- Reset all Continue votes & cancel pending auto-continue so every player explicitly opts in or cashes out!
+    self._autoContinuePending = false
+    for i = 1, #(self.state.players or {}) do
+        if self.state.players[i].nextVote == "CONT" then
+            self.state.players[i].nextVote = ""
+        end
+    end
+
+    if self.state.game == FG.GAMES.DEATHROLL then
+        self.state.deathrollMax = self:GetDeathrollStartMax()
+    end
+
+    self._betChangedNotice = {
+        from = oldBet,
+        to   = newBetCopper,
+        dir  = dir,
+        sid  = self.state.sessionId or 0,
+    }
+
+    self:RefreshPlayerBanks()
+    self:BroadcastState()
+
+    local extra = (self.state.game == FG.GAMES.POKER)
+        and (" (Ante/Raise: " .. FG:FormatMoneyPlain(self:GetPokerUnitCopper()) .. ")")
+        or ""
+    FG.Comm:SendGroupChat(string.format(
+        "[Gamble Mate] %s %s the buy-in: %s -> %s%s! Click Continue, Deposit, or Cash Out.",
+        FG:ShortName(self.state.host), dir, FG:FormatMoneyPlain(oldBet), FG:FormatMoneyPlain(newBetCopper), extra
+    ))
+    FG:PlaySound("COIN")
+    FG:Print(string.format(
+        "%sBuy-in %s:|r %s -> %s%s. All players alerted and Continue votes reset.",
+        FG.COLORS.GOLD, dir, FG:FormatMoney(oldBet), FG:FormatMoney(newBetCopper), extra
+    ))
+    FG:FireCallback("STATE_UPDATED")
+
+    if FG.simMode and self.state.phase == FG.PHASE.PAYOUT then
+        self:ScheduleSimBotVotes()
+    end
+    return true
+end
+
+function Games:SetLobbyConfig(gameId, betCopper)
+    if not self:IsHost() then return end
+    if self.state.phase ~= FG.PHASE.LOBBY then
+        FG:PrintError("You can only change table settings while in the Lobby.")
+        return
+    end
+
+    if gameId and gameId ~= self.state.game then
+        FG:PrintError("Close the current table before hosting a different game.")
+        return
+    end
+
+    if betCopper and betCopper >= 100 then
+        self.state.betCopper = betCopper
+        FG:SaveSetting("defaultBetCopper", betCopper)
+    end
+
+    self:RefreshPlayerBanks()
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+-- Return to Lobby WITHOUT ever wiping Table Bank stacks!
+function Games:ReturnToLobby()
+    if not self:IsHost() then return end
+    self:ClaimHost(self.state.game, self.state.betCopper)
+end
+
+function Games:NewRoundSameHost()
+    self:ReturnToLobby()
+end
+
+-- Refund any in-flight active round bets back into Table Bank if the Host cancels mid-round!
+function Games:RefundActiveRoundBets()
+    if not self:IsHost() or not self.state or self.state.phase ~= FG.PHASE.PLAYING then return end
+    local refundedAny = false
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        local amt = math.max(0, p.collectedCopper or p.bet or 0)
+        if p.name ~= self.state.host and amt > 0 then
+            p.bankCopper = FG.Ledger:AdjustBank(p.name, amt, "REFUND", self.state.sessionId or 0, "Table closed mid-round (bet refunded)")
+            p.collectedCopper = 0
+            p.bet = 0
+            refundedAny = true
+        end
+    end
+    self.state.phase = FG.PHASE.LOBBY
+    self.state.turnIndex = 0
+    self.state.potCopper = 0
+    self:RefreshPlayerBanks()
+    if refundedAny then
+        FG:Print(FG.COLORS.BLUE .. "Refunded active round wagers back into players' Table Bank stacks.|r")
+    end
+end
+
+function Games:CancelClosingMode()
+    self.closingCashoutMode = false
+    if FG.UI_Main then
+        FG.UI_Main.activeMainView = "TABLE"
+        FG.UI_Main:Refresh()
+    end
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:CloseTable(forceNow)
+    if not self:IsHost() then
+        self.closingCashoutMode = false
+        self.cashoutRequests = {}
+        self:ResetLocalState()
+        FG:FireCallback("STATE_UPDATED")
+        return
+    end
+
+    -- If closing during an unfinished round, refund active pot wagers back to players' Table Bank first!
+    if self.state.phase == FG.PHASE.PLAYING then
+        self:RefundActiveRoundBets()
+    end
+
+    local nextAcct = self:GetNextBankCashoutAccount()
+    if not forceNow and nextAcct and nextAcct.balance > 0 then
+        -- Enter closing mode and display ALL player accounts in the Bank view (do NOT silently cash out #1 before showing the list!)
+        self.closingCashoutMode = true
+        if FG.UI_Main then
+            FG.UI_Main.activeMainView = "BANK"
+            FG.UI_Main:Refresh()
+        end
+        local accts = FG.Ledger and FG.Ledger:GetSortedBankAccounts() or {}
+        local countPos = 0
+        for i = 1, #accts do
+            if (accts[i].balance or 0) > 0 then countPos = countPos + 1 end
+        end
+        FG:Print(string.format(
+            "%sClosing Table:|r %d player(s) have gold in Table Bank (%s total). Click Cash out on each player below, or Force close.",
+            FG.COLORS.GOLD, countPos, FG:FormatMoney(FG.Ledger:GetTotalBankLiability())
+        ))
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+        return
+    end
+
+    self.closingCashoutMode = false
+    self.cashoutRequests = {}
+    local tid = self.state.tableId or 0
+    local liab = FG.Ledger and FG.Ledger:GetTotalBankLiability() or 0
+    FG.Comm:Send("HOST_END", tostring(tid))
+    self:ClearPersistedSession()
+    self:ResetLocalState()
+    if liab > 0 then
+        FG:Print(FG.COLORS.GOLD .. "Table closed.|r Reminder: you still hold " .. FG:FormatMoney(liab) .. " in player Table Bank stacks — open Ledger anytime to Cash Out.")
+    else
+        FG:Print("Gambling table closed.")
+    end
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:AddPlayerInternal(fullName)
+    local norm = FG:NormalizeName(fullName)
+    if not norm then return nil end
+    local existing = self:GetPlayerEntry(norm)
+    if existing then return existing end
+
+    if norm == self.state.host and not self:IsHostSeatedGame(self.state.game) then
+        return nil
+    end
+
+    local isHostSelf = (norm == self.state.host)
+    local bankBal = isHostSelf and ((GetMoney and GetMoney()) or 0) or (FG.Ledger and FG.Ledger:GetBankBalance(norm) or 0)
+    local entry = self:GetRoundEntryCopper()
+    local paid = isHostSelf or (bankBal >= entry)
+
+    local c1, c2 = 0, 0
+    for i = 1, #self.state.players do
+        if self.state.players[i].side == 2 then c2 = c2 + 1 else c1 = c1 + 1 end
+    end
+    local defaultSide = (c1 <= c2) and 1 or 2
+
+    local entryRow = {
+        name = norm,
+        bet = entry,
+        bankCopper = bankBal,
+        collectedCopper = paid and entry or math.max(0, bankBal),
+        paidBet = paid,
+        payout = 0,
+        owesHost = 0,
+        net = 0,
+        payoutPaid = false,
+        status = "WAITING",
+        resultText = "",
+        cards = {},
+        roll = nil,
+        reels = {},
+        mult = 0,
+        side = defaultSide,
+        eliminated = false,
+        doubled = false,
+        nextVote = "", -- "" | "CONT" | "CASH"
+        streetBet = 0,
+        acted = false,
+    }
+    table.insert(self.state.players, entryRow)
+    self:RecalcPot()
+    return entryRow
+end
+
+function Games:RecalcPot()
+    local pot = 0
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        if self.state.phase == FG.PHASE.LOBBY then
+            if p.paidBet then pot = pot + (p.bet or 0) end
+        else
+            if p.paidBet then pot = pot + (p.bet or 0) end
+        end
+    end
+    self.state.potCopper = pot
+end
+
+function Games:GetReadyPlayers()
+    local ready = {}
+    local entry = self:GetRoundEntryCopper()
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        -- Anyone who voted Cash Out steps out of the next round cleanly!
+        if p.nextVote ~= "CASH" then
+            local hasStack = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+            if hasStack then
+                table.insert(ready, p)
+            end
+        end
+    end
+    return ready
+end
+
+---------------------------------------------------------------------
+-- Player Voting: Continue vs Cash Out (Auto-Continues Without Host!)
+---------------------------------------------------------------------
+function Games:SendNextRoundVote(vote)
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.PAYOUT then return end
+    if vote ~= "CONT" and vote ~= "CASH" then return end
+    self._betChangedNotice = nil
+    if self:IsHost() then
+        self:HandleNextRoundVote(FG:GetMyFullName(), vote)
+    else
+        FG.Comm:Send("VOTE", vote)
+    end
+end
+
+function Games:HandleNextRoundVote(sender, vote)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.PAYOUT then return end
+    if vote ~= "CONT" and vote ~= "CASH" then return end
+    local norm = FG:NormalizeName(sender)
+    local p = self:GetPlayerEntry(norm)
+    if not p then return end
+
+    p.nextVote = vote
+    if vote == "CASH" and not FG:IsMe(norm) then
+        local bal = FG.Ledger and FG.Ledger:GetBankBalance(norm) or 0
+        if bal > 0 then
+            self.cashoutRequests[norm] = (GetTime and GetTime()) or 1
+            FG:PlaySound("COIN")
+            FG:Print(FG.COLORS.GOLD .. FG:ShortName(norm) .. " voted CASH OUT (" .. FG:FormatMoney(bal) .. ")!|r Added to Cash-Out queue.")
+        end
+    else
+        FG:PlaySound("CLICK")
+    end
+
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+    self:CheckAutoContinueFromVotes()
+end
+
+function Games:CheckAutoContinueFromVotes()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.PAYOUT then return end
+    if self.closingCashoutMode then return end
+    if self._autoContinuePending then return end
+
+    local entry = self:GetRoundEntryCopper()
+    local contCount = 0
+    local eligibleCount = 0
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        local isFunded = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+        if isFunded then
+            eligibleCount = eligibleCount + 1
+            if p.nextVote == "" then
+                return -- Still waiting for a funded player to vote Continue or Cash Out!
+            elseif p.nextVote == "CONT" then
+                contCount = contCount + 1
+            end
+        end
+    end
+
+    if eligibleCount == 0 or contCount == 0 then return end
+    local canGo = self:CanContinueNextRound()
+    if not canGo then return end
+
+    local sid = self.state.sessionId
+    self._autoContinuePending = true
+    FG:After(1.3, function()
+        self._autoContinuePending = false
+        if self:IsHost() and self.state and self.state.phase == FG.PHASE.PAYOUT and self.state.sessionId == sid and not self.closingCashoutMode then
+            if self:CanContinueNextRound() then
+                self:ContinueNextRound()
+            end
+        end
+    end)
+end
+
+function Games:ScheduleSimBotVotes()
+    if not FG.simMode or not self:IsHost() or self.state.phase ~= FG.PHASE.PAYOUT then return end
+    local sid = self.state.sessionId
+    FG:After(1.1, function()
+        if not FG.simMode or not self:IsHost() or not self.state or self.state.phase ~= FG.PHASE.PAYOUT or self.state.sessionId ~= sid then return end
+        local entry = self:GetRoundEntryCopper()
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if FG:IsSimBot(p.name) and p.nextVote == "" and (p.bankCopper or 0) >= entry then
+                p.nextVote = "CONT"
+            end
+        end
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+        -- In Solo Sim when Host is sitting in the game, wait for YOU to click Continue or Cash Out!
+        -- When Host is Dealer-Only (e.g. Blackjack), wait for Host's click OR let Host click Continue whenever ready.
+        if self:GetMyPlayerEntry() then
+            self:CheckAutoContinueFromVotes()
+        end
+    end)
+end
+
+function Games:GetPaidPlayers()
+    return self:GetReadyPlayers()
+end
+
+function Games:IsSpectator(fullName)
+    local norm = FG:NormalizeName(fullName or FG:GetMyFullName())
+    if not norm then return false end
+    local p = self:GetPlayerEntry(norm)
+    if p then
+        if self.state.phase == FG.PHASE.LOBBY then
+            return not p.paidBet
+        end
+        return false
+    end
+    for i = 1, #(self.state.spectators or {}) do
+        if self.state.spectators[i] == norm then return true end
+    end
+    return self:HasActiveSession() and not (self.state.host == norm)
+end
+
+function Games:CanStartOrContinue(isContinue)
+    local targetPhase = isContinue and FG.PHASE.PAYOUT or FG.PHASE.LOBBY
+    if not self:HasActiveSession() or self.state.phase ~= targetPhase then
+        return false, "Wrong phase.", 0, 1
+    end
+    local info = FG.GAME_INFO[self.state.game]
+    local minP = (info and info.minPlayers) or 1
+    local ready = self:GetReadyPlayers()
+    local entry = self:GetRoundEntryCopper()
+    if #ready < minP then
+        return false, string.format("Need %d player(s) with %s+ in Table Bank (%d/%d ready).", minP, FG:FormatMoneyPlain(entry), #ready, minP), #ready, minP
+    end
+    if self.state.game == FG.GAMES.POKER then
+        local maxSeats = self:GetPokerMaxSeats()
+        if #ready > maxSeats then
+            return false, string.format("1-deck Poker supports max %d seated players at %d-card swap.", maxSeats, self.state.pokerMaxDiscard or 3), #ready, minP
+        end
+    end
+    if self.state.game == FG.GAMES.BATTLE then
+        local c1, c2 = 0, 0
+        for i = 1, #ready do
+            if ready[i].side == 2 then c2 = c2 + 1 else c1 = c1 + 1 end
+        end
+        if c1 == 0 or c2 == 0 then
+            return false, "Battle Arena needs at least 1 funded player on each champion's side!", #ready, minP
+        end
+    end
+    local liq = self:GetHostLiquidityStatus()
+    if not liq.canCover then
+        return false, "Insufficient free gold to cover worst-case house payout (" .. FG:FormatMoneyPlain(liq.maxExposure) .. ").", #ready, minP
+    end
+    return true, nil, #ready, minP
+end
+
+function Games:CanStartRound()
+    return self:CanStartOrContinue(false)
+end
+
+function Games:CanContinueNextRound()
+    return self:CanStartOrContinue(true)
+end
+
+function Games:RequestJoin()
+    if not FG:IsInActiveGroup() then
+        FG:PrintError("You must be in a Party or Raid to join.")
+        return
+    end
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.LOBBY then
+        FG:PrintError("No open lobby to join right now.")
+        return
+    end
+    if self:IsHost() then
+        self:HandlePlayerJoin(FG:GetMyFullName())
+    else
+        FG.Comm:Send("JOIN", "")
+    end
+end
+
+function Games:RequestLeave()
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    if self:IsHost() then
+        self:HandlePlayerLeave(FG:GetMyFullName())
+    else
+        FG.Comm:Send("LEAVE", "")
+    end
+end
+
+function Games:RequestPickSide(side)
+    if side ~= 1 and side ~= 2 then return end
+    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if self:IsHost() then
+        self:HandlePickSide(FG:GetMyFullName(), side)
+    else
+        FG.Comm:Send("SIDE", tostring(side))
+    end
+end
+
+function Games:HandlePickSide(sender, side)
+    if not self:IsHost() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if side ~= 1 and side ~= 2 then return end
+    local p = self:GetPlayerEntry(sender)
+    if not p then return end
+    p.side = side
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:RerollBattleMatchup()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local cur = self.state.battleMatchup or 1
+    self.state.battleMatchup = (cur % #self.BATTLE_MATCHUPS) + 1
+    FG:SaveSetting("battleMatchup", self.state.battleMatchup)
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:HandlePlayerJoin(sender)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local norm = FG:NormalizeName(sender)
+    if norm == self.state.host and not self:IsHostSeatedGame(self.state.game) then
+        FG:Print("You are the Dealer/House in this mode.")
+        return
+    end
+    if not self:GetPlayerEntry(norm) then
+        self:AddPlayerInternal(norm)
+        self:RefreshPlayerBanks()
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function Games:HandlePlayerLeave(sender)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local norm = FG:NormalizeName(sender)
+    local _, idx = self:GetPlayerEntry(norm)
+    if idx then
+        table.remove(self.state.players, idx)
+        -- Player's Table Bank stack stays 100% intact for Cash Out!
+        local bal = FG.Ledger and FG.Ledger:GetBankBalance(norm) or 0
+        if bal > 0 then
+            FG:Print(FG:ShortName(norm) .. " stepped off the table (" .. FG:FormatMoney(bal) .. " safely kept in Table Bank for Cash Out).")
+        end
+        self:RecalcPot()
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function Games:HostAddGroupMember(fullName)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    if self:AddPlayerInternal(fullName) then
+        self:RefreshPlayerBanks()
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function Games:HostRemovePlayer(fullName)
+    self:HandlePlayerLeave(fullName)
+end
+
+-- Host quick helper: find next player who needs a Bank deposit or Cash-Out
+function Games:GetNextPlayerNeedingDeposit()
+    if not self:IsHost() then return nil, 0 end
+    local entry = self:GetRoundEntryCopper()
+    local fullBuyIn = self.state.betCopper or entry
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        local stack = p.bankCopper or 0
+        if not FG:IsMe(p.name) and stack < entry then
+            -- Suggest topping up to the full table buy-in (e.g. 10g stack for Hold'em!)
+            local need = math.max(entry - math.max(0, stack), fullBuyIn - math.max(0, stack))
+            p.need = need
+            return p, need
+        end
+    end
+    return nil, 0
+end
+
+function Games:GetNextBankCashoutAccount()
+    if not self:IsHost() or not FG.Ledger then return nil end
+    local accts = FG.Ledger:GetSortedBankAccounts()
+    -- Prioritize anyone who whispered "cash out" FIRST!
+    for i = 1, #accts do
+        if accts[i].balance > 0 and self.cashoutRequests and self.cashoutRequests[accts[i].name] then
+            return accts[i], true
+        end
+    end
+    for i = 1, #accts do
+        if accts[i].balance > 0 then
+            return accts[i], false
+        end
+    end
+    return nil, false
+end
+
+---------------------------------------------------------------------
+-- Starting & Continuing Rounds Directly from Table Bank!
+---------------------------------------------------------------------
+function Games:LaunchPlayingRound(isContinue)
+    local canGo, reason = self:CanStartOrContinue(isContinue)
+    if not canGo then
+        FG:PrintError(reason or "Cannot start round yet.")
+        return
+    end
+
+    if isContinue then
+        self.state.sessionId = math.floor((time and time() or 1000) * 100 + math.random(10, 99))
+        -- Randomize fresh 3D Battle Arena fighters automatically on every Continue!
+        if self.state.game == FG.GAMES.BATTLE and #self.BATTLE_MATCHUPS > 1 then
+            local prevM = self.state.battleMatchup or 1
+            local nextM = prevM
+            local tries = 0
+            while nextM == prevM and tries < 8 do
+                nextM = math.random(1, #self.BATTLE_MATCHUPS)
+                tries = tries + 1
+            end
+            self.state.battleMatchup = nextM
+            FG:SaveSetting("battleMatchup", nextM)
+        end
+    end
+
+    local entry = self:GetRoundEntryCopper()
+    local info = FG.GAME_INFO[self.state.game]
+    local gameShort = (info and info.short) or self.state.game
+    local entryNote = (self.state.game == FG.GAMES.POKER) and "Hold'em ante" or (gameShort .. " buy-in")
+
+    -- Move unfunded seats to Spectators (their partial Bank gold stays 100% preserved in Ledger!)
+    local prevSpecs = self.state.spectators or {}
+    local active = {}
+    local specs = {}
+    local seenSpec = {}
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local isHostSelf = (p.name == self.state.host)
+        local curBank = isHostSelf and ((GetMoney and GetMoney()) or 0) or FG.Ledger:GetBankBalance(p.name)
+        if p.nextVote ~= "CASH" and (isHostSelf or curBank >= entry) then
+            -- Debit round entry (buy-in or Hold'em ante) directly from Table Bank!
+            if not isHostSelf then
+                p.bankCopper = FG.Ledger:AdjustBank(p.name, -entry, "BET", self.state.sessionId, entryNote)
+            else
+                p.bankCopper = curBank
+            end
+            p.bet = entry
+            p.collectedCopper = entry
+            p.paidBet = true
+            p.payout = 0
+            p.owesHost = 0
+            p.net = 0
+            p.payoutPaid = false
+            p.status = "WAITING"
+            p.resultText = ""
+            p.cards = {}
+            p.roll = nil
+            p.reels = {}
+            p.mult = 0
+            p.eliminated = false
+            p.doubled = false
+            p.nextVote = ""
+            p.streetBet = 0
+            p.acted = false
+            table.insert(active, p)
+        else
+            if not seenSpec[p.name] then
+                seenSpec[p.name] = true
+                table.insert(specs, p.name)
+            end
+        end
+    end
+    for i = 1, #prevSpecs do
+        local nm = prevSpecs[i]
+        if not seenSpec[nm] then
+            seenSpec[nm] = true
+            table.insert(specs, nm)
+        end
+    end
+
+    self.state.players = active
+    self.state.spectators = specs
+    self.state.phase = FG.PHASE.PLAYING
+    self._betChangedNotice = nil
+    self.state.finishBanner = ""
+    self.state.summaryLines = {}
+    self.state.ledgerRecorded = false
+    self.state.rakeCopper = 0
+    self.state.battle = nil
+    self.state.deathrollLast = nil
+    self._deck = {}
+    self._pokerDiscards = {}
+    self._myPrivatePokerHand = nil
+    self:RecalcPot()
+    FG:PlaySound("START")
+
+    if self.state.game == FG.GAMES.BLACKJACK then
+        self:StartBlackjack()
+    elseif self.state.game == FG.GAMES.POKER then
+        self:StartPoker()
+    elseif self.state.game == FG.GAMES.DICE then
+        self:StartDice()
+    elseif self.state.game == FG.GAMES.DEATHROLL then
+        self:StartDeathroll()
+    elseif self.state.game == FG.GAMES.SLOTS then
+        self:StartSlots()
+    elseif self.state.game == FG.GAMES.BATTLE then
+        self:StartBattle()
+    end
+
+    self:BroadcastState()
+    if self.state.game == FG.GAMES.POKER then
+        self:BroadcastAllPrivatePokerHands()
+    end
+    FG:FireCallback("STATE_UPDATED")
+
+    if self.state.game == FG.GAMES.BATTLE then
+        FG:FireCallback("BATTLE_STARTED", self.state.battle)
+    elseif FG.simMode then
+        self:ScheduleSimBotTurn()
+    end
+end
+
+function Games:StartGame()
+    if not self:IsHost() then return end
+    self:LaunchPlayingRound(false)
+end
+
+function Games:ContinueNextRound()
+    if not self:IsHost() then return end
+    self:LaunchPlayingRound(true)
+end
+
+---------------------------------------------------------------------
+-- Game 1: Blackjack (Dealer Peek + Safe Reshuffle + Private Hole Card)
+---------------------------------------------------------------------
+function Games:GetTableCardCounts()
+    local used = {}
+    if self.state.dealer and self.state.dealer.cards then
+        for i = 1, #self.state.dealer.cards do
+            local c = self.state.dealer.cards[i]
+            used[c] = (used[c] or 0) + 1
+        end
+    end
+    for i = 1, #(self.state.players or {}) do
+        local cards = self.state.players[i].cards or {}
+        for j = 1, #cards do
+            used[cards[j]] = (used[cards[j]] or 0) + 1
+        end
+    end
+    return used
+end
+
+function Games:DrawCard()
+    if #self._deck == 0 then
+        local rules = self:GetBlackjackRules()
+        self._deck = CreateShuffledDeck(rules.decks, self:GetTableCardCounts())
+    end
+    return table.remove(self._deck)
+end
+
+function Games:StartBlackjack()
+    local rules = self:GetBlackjackRules()
+    self._deck = CreateShuffledDeck(rules.decks)
+    self.state.dealer = {
+        cards = { self:DrawCard(), self:DrawCard() },
+        revealHole = false,
+    }
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.cards = { self:DrawCard(), self:DrawCard() }
+        p.doubled = false
+        local total, _, isBJ = self:ScoreBlackjackHand(p.cards)
+        if isBJ then
+            p.status = "BLACKJACK"
+            p.resultText = "BLACKJACK!"
+        else
+            p.status = "WAITING"
+            p.resultText = tostring(total)
+        end
+    end
+
+    -- Dealer Peek: if Dealer has Natural Blackjack, reveal & settle immediately (prevents losing 2x on Double Down!)
+    local _, _, dBJ = self:ScoreBlackjackHand(self.state.dealer.cards)
+    if dBJ then
+        self.state.dealer.revealHole = true
+        self.state.turnIndex = 0
+        self:SettleBlackjackHands()
+        return
+    end
+
+    self.state.turnIndex = 0
+    self:AdvanceBlackjackTurn()
+end
+
+function Games:AdvanceBlackjackTurn()
+    local nextIdx = 0
+    for i = (self.state.turnIndex or 0) + 1, #self.state.players do
+        if self.state.players[i].status == "WAITING" then
+            nextIdx = i
+            break
+        end
+    end
+
+    if nextIdx > 0 then
+        self.state.turnIndex = nextIdx
+        self.state.players[nextIdx].status = "PLAYING"
+    else
+        self.state.turnIndex = 0
+        self:FinishBlackjackDealer()
+    end
+end
+
+function Games:FinishBlackjackDealer()
+    local sid = self.state.sessionId
+    self.state.dealer.revealHole = true
+    FG:PlaySound("CARD")
+
+    local needDealerDraw = false
+    for i = 1, #self.state.players do
+        if self.state.players[i].status == "STAND" then
+            needDealerDraw = true
+            break
+        end
+    end
+
+    local rules = self:GetBlackjackRules()
+    local function StepDealerDraw()
+        if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
+            return
+        end
+        local dTotal, dSoft, dBJ = self:ScoreBlackjackHand(self.state.dealer.cards)
+        local mustHit = (dTotal < 17) or (rules.hitSoft17 and dTotal == 17 and dSoft)
+        if needDealerDraw and not dBJ and mustHit then
+            table.insert(self.state.dealer.cards, self:DrawCard())
+            FG:PlaySound("CARD")
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+            FG:After(0.95, StepDealerDraw)
+        else
+            self:SettleBlackjackHands()
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+        end
+    end
+
+    FG:After(0.95, StepDealerDraw)
+end
+
+function Games:SettleBlackjackHands()
+    local rules = self:GetBlackjackRules()
+    local dTotal, _, dBJ = self:ScoreBlackjackHand(self.state.dealer.cards)
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local pTotal, _, pBJ = self:ScoreBlackjackHand(p.cards)
+
+        if pTotal > 21 then
+            p.net = -p.bet
+            p.resultText = "BUST (" .. pTotal .. ")"
+        elseif pBJ and not dBJ then
+            p.net = math.floor(p.bet * (rules.bjProfitMult or 1.0))
+            p.resultText = string.format("BLACKJACK %.1fx!", 1 + (rules.bjProfitMult or 1.0))
+        elseif dBJ and not pBJ then
+            p.net = -p.bet
+            p.resultText = "LOSE (Dealer BJ)"
+        elseif pBJ and dBJ then
+            p.net = 0
+            p.resultText = "PUSH (Both BJ)"
+        elseif dTotal > 21 then
+            p.net = p.bet
+            p.resultText = "WIN (Dealer Bust " .. dTotal .. ")"
+        elseif pTotal > dTotal then
+            p.net = p.bet
+            p.resultText = "WIN (" .. pTotal .. " beat " .. dTotal .. ")"
+        elseif pTotal == dTotal then
+            if rules.dealerWinsLowTies and pTotal <= 19 then
+                p.net = -p.bet
+                p.resultText = "HOUSE TIE (" .. pTotal .. ")"
+            else
+                p.net = 0
+                p.resultText = "PUSH (Tied " .. pTotal .. ")"
+            end
+        else
+            p.net = -p.bet
+            p.resultText = "LOSE (" .. dTotal .. " beat " .. pTotal .. ")"
+        end
+    end
+
+    local houseNet = self:GetHouseNetCopper()
+    local headline
+    if dTotal > 21 then
+        headline = string.format("Dealer BUSTED (%d)! House Net: %s", dTotal, FG:FormatMoneyPlain(houseNet, true))
+    elseif dBJ then
+        headline = string.format("Dealer BLACKJACK (21)! House Net: %s", FG:FormatMoneyPlain(houseNet, true))
+    elseif rules.dealerWinsLowTies and dTotal <= 19 then
+        headline = string.format("Dealer stood %d (House wins %d ties). House Net: %s", dTotal, dTotal, FG:FormatMoneyPlain(houseNet, true))
+    else
+        headline = string.format("Dealer stood %d — House Net: %s", dTotal, FG:FormatMoneyPlain(houseNet, true))
+    end
+    self:FinalizeRound(headline)
+end
+
+---------------------------------------------------------------------
+-- Game 2 & 3: High Roll & Deathroll (Native WoW Server /roll!)
+---------------------------------------------------------------------
+function Games:PerformMyRoll()
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if not self:IsMyTurn() then return end
+
+    local maxR = 1000
+    if self.state.game == FG.GAMES.DEATHROLL then
+        maxR = math.max(1, self.state.deathrollMax or 1000)
+    elseif self.state.game ~= FG.GAMES.DICE then
+        return
+    end
+
+    -- Strictly use Blizzard's genuine server-backed /roll (never substitute a different number!)
+    if RandomRoll then
+        RandomRoll(1, maxR)
+    else
+        self:SendAction("ROLL")
+    end
+end
+
+function Games:OnSystemChatRoll(msg)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if self.state.game ~= FG.GAMES.DICE and self.state.game ~= FG.GAMES.DEATHROLL then return end
+    if issecretvalue and issecretvalue(msg) then return end
+
+    local cur = self:GetCurrentTurnPlayer()
+    if not cur then return end
+
+    -- Strip WoW color codes (hex & named |cn), player hyperlinks, textures, atlases, & whitespace
+    local clean = tostring(msg or "")
+    clean = clean:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+    clean = clean:gsub("|H.-|h", ""):gsub("|h", "")
+    clean = clean:gsub("|T.-|t", ""):gsub("|A.-|a", "")
+    clean = clean:match("^%s*(.-)%s*$") or ""
+    if clean == "" then return end
+
+    local roller, valStr, minStr, maxStr = clean:match(self._rollPattern)
+    if not roller then
+        -- Universal English / Forever fallback pattern (handles surnames/titles & commas like 1,000)
+        roller, valStr, minStr, maxStr = clean:match("^(.+)%s+rolls?%s+([%d,]+)%s*%(([%d,]+)%s*%-%s*([%d,]+)%)")
+    end
+    if not roller then
+        -- Locale-agnostic fallback: "<Name...> <num> (<min>-<max>)"
+        roller, valStr, minStr, maxStr = clean:match("^(.+)%s+([%d,]+)%s*%(([%d,]+)%s*%-%s*([%d,]+)%)")
+    end
+    if not roller then return end
+
+    roller = roller:gsub("^%[", ""):gsub("%]$", ""):match("^%s*(.-)%s*$") or ""
+    if roller:lower() == "you" then
+        roller = FG:GetMyFullName()
+    end
+
+    local rollVal = tonumber((valStr:gsub(",", "")))
+    local minVal  = tonumber((minStr:gsub(",", "")))
+    local maxVal  = tonumber((maxStr:gsub(",", "")))
+    if not rollVal or not minVal or not maxVal then return end
+
+    -- Case-insensitive match against active turn player, including WoW Forever surnames/titles (e.g. "Tar Dead" -> "Tar")!
+    local rNorm  = (FG:NormalizeName(roller) or ""):lower()
+    local cNorm  = (cur.name or ""):lower()
+    local rShort = (FG:ShortName(roller) or ""):lower()
+    local cShort = (FG:ShortName(cur.name) or ""):lower()
+    local rFirst = (roller:match("^([^%s%-]+)") or ""):lower()
+    local rLast  = (roller:match("([^%s%-]+)$") or ""):lower()
+
+    local matched = (rNorm ~= "" and rNorm == cNorm)
+        or (rShort ~= "" and rShort == cShort)
+        or (rFirst ~= "" and rFirst == cShort)
+        or (rLast ~= "" and rLast == cShort)
+    if not matched then
+        return
+    end
+
+    local expectedMax = (self.state.game == FG.GAMES.DEATHROLL) and math.max(1, self.state.deathrollMax or 1000) or 1000
+    if minVal ~= 1 or maxVal ~= expectedMax then
+        FG:Print(FG.COLORS.ORANGE .. "Ignored roll (" .. minVal .. "-" .. maxVal .. ") — need /roll 1-" .. expectedMax .. "!|r")
+        return
+    end
+
+    local idx = self.state.turnIndex
+    if self.state.game == FG.GAMES.DICE then
+        self:ApplyDiceRoll(cur, idx, rollVal)
+    elseif self.state.game == FG.GAMES.DEATHROLL then
+        self:ApplyDeathrollRoll(cur, idx, rollVal)
+    end
+end
+
+function Games:StartDice()
+    self.state.turnIndex = (#self.state.players > 0) and 1 or 0
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.roll = nil
+        p.status = (i == 1) and "PLAYING" or "WAITING"
+        p.resultText = (i == 1) and "Your Turn (/roll 1000)!" or "Waiting..."
+    end
+end
+
+function Games:ApplyDiceRoll(p, idx, rollVal)
+    if self.state.turnIndex ~= idx or p.roll ~= nil then return end
+    p.roll = rollVal
+    p.status = "ROLLED"
+    p.resultText = "Rolled " .. p.roll
+    self.state.turnIndex = 0
+    FG:FireCallback("DICE_ROLLED", p.name, p.roll, 1000)
+
+    local sid = self.state.sessionId
+    local nextIdx = idx + 1
+    FG:After(1.25, function()
+        if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
+        if nextIdx <= #self.state.players then
+            self.state.turnIndex = nextIdx
+            self.state.players[nextIdx].status = "PLAYING"
+            self.state.players[nextIdx].resultText = "Your Turn (/roll 1000)!"
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+            if FG.simMode then self:ScheduleSimBotTurn() end
+        else
+            self:CheckDiceComplete()
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+        end
+    end)
+
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:CheckDiceComplete()
+    local highest = -1
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if not p.roll then return end
+        if p.roll > highest then highest = p.roll end
+    end
+
+    local winners = {}
+    for i = 1, #self.state.players do
+        if self.state.players[i].roll == highest then
+            table.insert(winners, self.state.players[i])
+        end
+    end
+
+    local pot = self.state.potCopper
+    local _, share, rem, rake = self:ComputePvpDistribution(pot, #winners)
+    self.state.rakeCopper = rake
+    local winnerNames = {}
+    local firstWinDone = false
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.roll == highest then
+            local extra = (not firstWinDone) and rem or 0
+            firstWinDone = true
+            p.net = (share + extra) - p.bet
+            p.resultText = (#winners > 1) and ("TIE WIN (" .. p.roll .. ")") or ("WINNER! (" .. p.roll .. ")")
+            table.insert(winnerNames, FG:ShortName(p.name))
+        else
+            p.net = -p.bet
+            p.resultText = "Lost (" .. p.roll .. " < " .. highest .. ")"
+        end
+    end
+
+    local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+    local headline = (#winners > 1)
+        and string.format("TIE at %d! %s split %s%s.", highest, table.concat(winnerNames, " & "), FG:FormatMoneyPlain(pot - rake), rakeNote)
+        or string.format("%s rolled highest (%d) and wins %s%s!", winnerNames[1] or "?", highest, FG:FormatMoneyPlain(pot - rake), rakeNote)
+    self:FinalizeRound(headline)
+end
+
+function Games:FindNextAliveDeathrollIndex(fromIdx)
+    local n = #self.state.players
+    if n == 0 then return 0 end
+    for step = 1, n do
+        local cand = ((fromIdx + step - 1) % n) + 1
+        if self.state.players[cand].status ~= "OUT" then return cand end
+    end
+    return 0
+end
+
+function Games:StartDeathroll()
+    local startMax = self:GetDeathrollStartMax()
+    self.state.deathrollMax = startMax
+    self.state.deathrollLast = nil
+
+    -- Rotate opening seat each consecutive round so it's fair!
+    local n = #self.state.players
+    local opener = ((self.state.deathrollOpener or 0) % math.max(1, n)) + 1
+    self.state.deathrollOpener = opener
+    self.state.turnIndex = (n > 0) and opener or 0
+
+    for i = 1, n do
+        local p = self.state.players[i]
+        p.roll = nil
+        p.eliminated = false
+        p.status = (i == opener) and "PLAYING" or "WAITING"
+        p.resultText = (i == opener) and ("/roll 1-" .. startMax) or "Alive"
+    end
+end
+
+function Games:ApplyDeathrollRoll(p, idx, rolled)
+    if self.state.turnIndex ~= idx then return end
+    local maxR = math.max(1, self.state.deathrollMax or 1000)
+    p.roll = rolled
+    p.status = "ROLLED"
+    p.resultText = "Rolled " .. rolled .. "/" .. maxR
+    self.state.deathrollLast = { player = p.name, roll = rolled, max = maxR }
+    self.state.turnIndex = 0
+    FG:FireCallback("DICE_ROLLED", p.name, rolled, maxR)
+
+    local sid = self.state.sessionId
+    FG:After(1.25, function()
+        if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
+        if rolled == 1 then
+            self:EliminateDeathrollPlayer(p, idx)
+        else
+            self.state.deathrollMax = rolled
+            p.status = "WAITING"
+            local nextIdx = self:FindNextAliveDeathrollIndex(idx)
+            self.state.turnIndex = nextIdx
+            if nextIdx > 0 then
+                self.state.players[nextIdx].status = "PLAYING"
+                self.state.players[nextIdx].resultText = "/roll 1-" .. rolled
+            end
+        end
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+        if FG.simMode and self.state.phase == FG.PHASE.PLAYING then self:ScheduleSimBotTurn() end
+    end)
+
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+function Games:EliminateDeathrollPlayer(loserPlayer, loserIdx)
+    loserPlayer.status = "OUT"
+    loserPlayer.eliminated = true
+    loserPlayer.net = -loserPlayer.bet
+    loserPlayer.resultText = "ELIMINATED (Rolled 1)"
+
+    local survivors = {}
+    for i = 1, #self.state.players do
+        if self.state.players[i].status ~= "OUT" then
+            table.insert(survivors, self.state.players[i])
+        end
+    end
+
+    if (self.state.deathrollMode == "SUDDEN" and #survivors >= 1) or (#survivors <= 1) then
+        local pot = self.state.potCopper
+        local _, share, rem, rake = self:ComputePvpDistribution(pot, #survivors)
+        self.state.rakeCopper = rake
+        local survNames = {}
+        local firstGiven = false
+
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if p.status ~= "OUT" then
+                local extra = (not firstGiven) and rem or 0
+                firstGiven = true
+                p.net = (share + extra) - p.bet
+                p.status = "DONE"
+                p.resultText = (#survivors == 1) and "LAST MAN STANDING!" or "SURVIVED (SPLIT)!"
+                table.insert(survNames, FG:ShortName(p.name))
+            else
+                p.net = -p.bet
+            end
+        end
+        self.state.deathrollMax = 1
+        self.state.turnIndex = 0
+        local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+        local headline
+        if #survivors > 1 then
+            headline = string.format("%s rolled 1 (Sudden Death)! %s split %s%s!", FG:ShortName(loserPlayer.name), table.concat(survNames, " & "), FG:FormatMoneyPlain(pot - rake), rakeNote)
+        else
+            headline = string.format("%s is LAST MAN STANDING and wins %s%s!", survNames[1] or "?", FG:FormatMoneyPlain(pot - rake), rakeNote)
+        end
+        self:FinalizeRound(headline)
+    else
+        local resetMax = self:GetDeathrollStartMax()
+        self.state.deathrollMax = resetMax
+        local nextIdx = self:FindNextAliveDeathrollIndex(loserIdx)
+        self.state.turnIndex = nextIdx
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if p.status ~= "OUT" then
+                p.status = (i == nextIdx) and "PLAYING" or "WAITING"
+                p.resultText = (i == nextIdx) and ("/roll 1-" .. resetMax) or ("Alive (" .. #survivors .. " left)")
+            end
+        end
+        FG:Print(FG.COLORS.RED .. FG:ShortName(loserPlayer.name) .. " rolled 1 and was ELIMINATED!|r " .. #survivors .. " remain (reset to 1-" .. resetMax .. ").")
+    end
+end
+
+---------------------------------------------------------------------
+-- Game 4: Azeroth Slot Machine
+---------------------------------------------------------------------
+function Games:StartSlots()
+    self.state.turnIndex = (#self.state.players > 0) and 1 or 0
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.reels = {}
+        p.mult = 0
+        p.status = (i == 1) and "PLAYING" or "WAITING"
+        p.resultText = (i == 1) and "Your Turn!" or "Waiting..."
+    end
+end
+
+function Games:CheckSlotsComplete()
+    for i = 1, #self.state.players do
+        if self.state.players[i].status ~= "DONE" then return end
+    end
+
+    local winNotes = {}
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local totalReturn = math.floor(p.bet * (p.mult or 0))
+        p.net = totalReturn - p.bet
+        if (p.mult or 0) > 0 then
+            table.insert(winNotes, string.format("%s (%s -> %s)", FG:ShortName(p.name), p.resultText, FG:FormatMoneyPlain(totalReturn)))
+        end
+    end
+
+    local headline = (#winNotes > 0)
+        and ("Slots winners: " .. table.concat(winNotes, " | "))
+        or "No one matched 2+ icons — House sweeps!"
+    self:FinalizeRound(headline)
+end
+
+---------------------------------------------------------------------
+-- Game 5: Battle Arena (50/50 Animated 3D Duel)
+---------------------------------------------------------------------
+function Games:StartBattle()
+    local mId = self.state.battleMatchup or 1
+    local hp = { 100, 100 }
+    local turn = math.random(1, 2)
+    local steps = {}
+    local safety = 0
+
+    while hp[1] > 0 and hp[2] > 0 and safety < 30 do
+        safety = safety + 1
+        local roll = math.random(1, 100)
+        local dmg, crit = 0, 0
+        if roll <= 12 then
+            dmg = 0
+        elseif roll <= 30 then
+            dmg = math.random(34, 46)
+            crit = 1
+        else
+            dmg = math.random(16, 30)
+        end
+
+        local target = 3 - turn
+        local ab = (crit == 1) and 3 or ((math.random(1, 100) <= 52) and 1 or 2)
+        hp[target] = math.max(0, hp[target] - dmg)
+        table.insert(steps, { attacker = turn, dmg = dmg, crit = crit, hp1 = hp[1], hp2 = hp[2], ab = ab })
+        turn = target
+    end
+
+    local winnerSide = (hp[1] > 0) and 1 or 2
+    self.state.battle = { matchupId = mId, winnerSide = winnerSide, steps = steps }
+
+    local m = self:GetBattleMatchup(mId)
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.status = "PLAYING"
+        p.resultText = "Backing " .. ((p.side == 2) and m.f2.name or m.f1.name)
+    end
+
+    local sid = self.state.sessionId
+    local koSec = math.max(3.0, 0.55 + #steps * 1.75 + 0.95)
+    FG:After(koSec, function()
+        if self:IsHost() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.BATTLE then
+            self:FinishBattle()
+            self:BroadcastState()
+            FG:FireCallback("STATE_UPDATED")
+        end
+    end)
+end
+
+function Games:FinishBattle()
+    local b = self.state.battle
+    if not b then return end
+    local m = self:GetBattleMatchup(b.matchupId)
+    local winFighter = (b.winnerSide == 2) and m.f2 or m.f1
+    local loseFighter = (b.winnerSide == 2) and m.f1 or m.f2
+    local lastStep = b.steps and b.steps[#b.steps]
+    local winHP = lastStep and ((b.winnerSide == 1) and lastStep.hp1 or lastStep.hp2) or 1
+
+    local winners = {}
+    for i = 1, #self.state.players do
+        if (self.state.players[i].side or 1) == b.winnerSide then
+            table.insert(winners, self.state.players[i])
+        end
+    end
+
+    local pot = self.state.potCopper
+    local _, share, rem, rake = self:ComputePvpDistribution(pot, #winners)
+    self.state.rakeCopper = rake
+    local firstGiven = false
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if (p.side or 1) == b.winnerSide then
+            local extra = (not firstGiven) and rem or 0
+            firstGiven = true
+            p.net = (share + extra) - p.bet
+            p.status = "DONE"
+            p.resultText = "WON! Backed " .. winFighter.name
+        else
+            p.net = -p.bet
+            p.status = "OUT"
+            p.resultText = "LOST: " .. loseFighter.name .. " KO'd"
+        end
+    end
+
+    local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+    self:FinalizeRound(string.format("%s KO'd %s (%d HP left)! %s backers split %s%s.",
+        winFighter.name, loseFighter.name, winHP, winFighter.name, FG:FormatMoneyPlain(pot - rake), rakeNote))
+end
+
+---------------------------------------------------------------------
+-- Game 6: Texas Hold'em Poker (2 Hole Cards + Flop / Turn / River + Real Betting!)
+---------------------------------------------------------------------
+function Games:DrawPokerCard()
+    if #self._deck == 0 then
+        self._deck = CreateShuffledDeck(1, self:GetTableCardCounts())
+    end
+    return table.remove(self._deck)
+end
+
+function Games:SendPrivatePokerHand(p)
+    if not self:IsHost() or not p or not p.cards or #p.cards < 2 then return end
+    if FG:IsMe(p.name) then
+        self._myPrivatePokerHand = {
+            tableId = self.state.tableId,
+            sessionId = self.state.sessionId,
+            cards = { p.cards[1], p.cards[2] },
+        }
+        return
+    end
+    if FG.simMode then return end
+    local payload = string.format("%d:%d:%s", self.state.tableId or 0, self.state.sessionId or 0, table.concat(p.cards, ","))
+    FG.Comm:SendWhisper(p.name, "HAND", payload)
+end
+
+function Games:BroadcastAllPrivatePokerHands()
+    if not self:IsHost() or self.state.game ~= FG.GAMES.POKER or self.state.phase ~= FG.PHASE.PLAYING then return end
+    for i = 1, #self.state.players do
+        self:SendPrivatePokerHand(self.state.players[i])
+    end
+end
+
+function Games:ResendPrivateHand(targetName)
+    if not self:IsHost() or self.state.game ~= FG.GAMES.POKER or self.state.phase ~= FG.PHASE.PLAYING then return end
+    local p = self:GetPlayerEntry(targetName)
+    if p then self:SendPrivatePokerHand(p) end
+end
+
+function Games:OnReceivePrivateHand(sender, payload)
+    if FG.simMode or self:IsHost() then return end
+    if not self.state.host or FG:NormalizeName(sender) ~= self.state.host then return end
+    local parts = FG:Split(payload, ":")
+    if #parts < 3 then return end
+    local tid = tonumber(parts[1]) or 0
+    local sid = tonumber(parts[2]) or 0
+    if tid ~= (self.state.tableId or 0) then return end
+    local cards = FG:Split(parts[3], ",")
+    if #cards < 2 then return end
+
+    self._myPrivatePokerHand = { tableId = tid, sessionId = sid, cards = cards }
+    local me = self:GetMyPlayerEntry()
+    if me and self.state.sessionId == sid then
+        me.cards = cards
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function Games:StartPoker()
+    self._deck = CreateShuffledDeck(1)
+    self._pokerDiscards = {}
+    local unit = self:GetPokerUnitCopper()
+    self.state.poker = {
+        street = "PREFLOP", -- PREFLOP -> FLOP -> TURN -> RIVER -> SHOWDOWN
+        board = {},
+        currentBet = 0,
+        streetRaises = 0,
+        betStep = unit,
+    }
+    self.state.turnIndex = (#self.state.players > 0) and 1 or 0
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.cards = { self:DrawPokerCard(), self:DrawPokerCard() }
+        p.streetBet = 0
+        p.acted = false
+        p.status = (i == 1) and "PLAYING" or "WAITING"
+        p.resultText = (i == 1) and "Pre-Flop Action" or "Waiting..."
+    end
+end
+
+function Games:GetActivePokerPlayers()
+    local list = {}
+    for i = 1, #(self.state.players or {}) do
+        if self.state.players[i].status ~= "FOLD" then
+            table.insert(list, { p = self.state.players[i], idx = i })
+        end
+    end
+    return list
+end
+
+function Games:AdvancePokerTurn(fromIdx)
+    local active = self:GetActivePokerPlayers()
+    -- Everyone else folded -> last player standing takes the pot immediately!
+    if #active <= 1 then
+        self.state.turnIndex = 0
+        self:SettlePokerHands(true)
+        return
+    end
+
+    local n = #self.state.players
+    for step = 1, n do
+        local candIdx = ((fromIdx + step - 1) % n) + 1
+        local cp = self.state.players[candIdx]
+        if cp.status ~= "FOLD" and not cp.acted then
+            self.state.turnIndex = candIdx
+            cp.status = "PLAYING"
+            return
+        end
+    end
+
+    -- Everyone non-folded has acted on this street -> deal next street!
+    self:AdvancePokerStreet()
+end
+
+function Games:AdvancePokerStreet()
+    local pk = self.state.poker
+    if not pk then return end
+
+    if pk.street == "PREFLOP" then
+        pk.street = "FLOP"
+        table.insert(pk.board, self:DrawPokerCard())
+        table.insert(pk.board, self:DrawPokerCard())
+        table.insert(pk.board, self:DrawPokerCard())
+        FG:PlaySound("CARD")
+    elseif pk.street == "FLOP" then
+        pk.street = "TURN"
+        table.insert(pk.board, self:DrawPokerCard())
+        FG:PlaySound("CARD")
+    elseif pk.street == "TURN" then
+        pk.street = "RIVER"
+        table.insert(pk.board, self:DrawPokerCard())
+        FG:PlaySound("CARD")
+    else
+        pk.street = "SHOWDOWN"
+        self.state.turnIndex = 0
+        self:SettlePokerHands(false)
+        return
+    end
+
+    pk.currentBet = 0
+    pk.streetRaises = 0
+    local firstActiveIdx = 0
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.streetBet = 0
+        if p.status ~= "FOLD" then
+            p.acted = false
+            if firstActiveIdx == 0 then
+                firstActiveIdx = i
+                p.status = "PLAYING"
+            else
+                p.status = "WAITING"
+            end
+        end
+    end
+    self.state.turnIndex = firstActiveIdx
+end
+
+function Games:SettlePokerHands(wonByFold)
+    local pk = self.state.poker or { board = {} }
+    pk.street = "SHOWDOWN"
+    local pot = self.state.potCopper
+
+    if wonByFold then
+        local active = self:GetActivePokerPlayers()
+        local winner = active[1] and active[1].p
+        local _, share, rem, rake = self:ComputePvpDistribution(pot, winner and 1 or 0)
+        self.state.rakeCopper = rake
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if winner and p.name == winner.name then
+                p.net = (share + rem) - p.bet
+                p.status = "DONE"
+                p.resultText = "WIN (Opponents Folded)"
+            else
+                p.net = -p.bet
+                p.status = "FOLD"
+                p.resultText = "Folded"
+            end
+        end
+        local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+        self:FinalizeRound(string.format("%s wins %s — everyone else folded!%s", winner and FG:ShortName(winner.name) or "?", FG:FormatMoneyPlain(pot - rake), rakeNote))
+        return
+    end
+
+    local bestScore = -1
+    local evals = {}
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.status ~= "FOLD" then
+            local ev = self:EvaluateBestHoldemHand(p.cards, pk.board)
+            evals[i] = ev
+            if ev.score > bestScore then bestScore = ev.score end
+        end
+    end
+
+    local winners = {}
+    for i = 1, #self.state.players do
+        if evals[i] and evals[i].score == bestScore then
+            table.insert(winners, self.state.players[i])
+        end
+    end
+
+    local _, share, rem, rake = self:ComputePvpDistribution(pot, #winners)
+    self.state.rakeCopper = rake
+    local winNames = {}
+    local winLabel = ""
+    local firstGiven = false
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local ev = evals[i]
+        if ev and ev.score == bestScore then
+            local extra = (not firstGiven) and rem or 0
+            firstGiven = true
+            p.net = (share + extra) - p.bet
+            p.status = "DONE"
+            p.resultText = ((#winners > 1) and "TIE: " or "WIN: ") .. ev.label
+            table.insert(winNames, FG:ShortName(p.name))
+            winLabel = ev.label
+        elseif p.status == "FOLD" then
+            p.net = -p.bet
+            p.resultText = "Folded"
+        else
+            p.net = -p.bet
+            p.status = "OUT"
+            p.resultText = ev and ev.label or "Lost"
+        end
+    end
+
+    local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+    local headline = (#winners > 1)
+        and string.format("SPLIT POT! %s tied with %s (%s%s).", table.concat(winNames, " & "), winLabel, FG:FormatMoneyPlain(pot - rake), rakeNote)
+        or string.format("%s wins %s with %s%s!", winNames[1] or "?", FG:FormatMoneyPlain(pot - rake), winLabel, rakeNote)
+    self:FinalizeRound(headline)
+end
+
+---------------------------------------------------------------------
+-- Player Actions (Client -> Host, or Host Local)
+---------------------------------------------------------------------
+function Games:SendAction(action, targetName)
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if action == "DOUBLE" and not self:IsHost() then
+        -- Client-side trust boundary: track locally agreed double down
+        self._localAgreedMaxCopper = (self.state.betCopper or 0) * 2
+    end
+    if self:IsHost() then
+        self:HandlePlayerAction(targetName or FG:GetMyFullName(), action)
+    else
+        FG.Comm:Send("ACT", tostring(self.state.sessionId or 0) .. "|" .. tostring(action))
+    end
+end
+
+function Games:HandlePlayerAction(sender, rawAction)
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+
+    -- Optional sessionId prefix on client ACT messages (drops stale-round actions!)
+    local action = rawAction
+    local actSid, stripped = tostring(rawAction or ""):match("^(%d+)|(.*)$")
+    if actSid then
+        if tonumber(actSid) ~= (self.state.sessionId or 0) then return end
+        action = stripped
+    end
+
+    local p, idx = self:GetPlayerEntry(sender)
+    if not p then return end
+
+    if self.state.game == FG.GAMES.BLACKJACK then
+        if self.state.turnIndex ~= idx or p.status ~= "PLAYING" then return end
+
+        if action == "HIT" then
+            table.insert(p.cards, self:DrawCard())
+            local total = self:ScoreBlackjackHand(p.cards)
+            if total > 21 then
+                p.status = "BUST"
+                p.resultText = "BUST " .. total
+                FG:PlaySound("LOSE")
+                self:AdvanceBlackjackTurn()
+            elseif total == 21 then
+                p.status = "STAND"
+                p.resultText = "21!"
+                FG:PlaySound("WIN")
+                self:AdvanceBlackjackTurn()
+            else
+                p.resultText = tostring(total)
+                FG:PlaySound("CARD")
+            end
+        elseif action == "STAND" then
+            local total = self:ScoreBlackjackHand(p.cards)
+            p.status = "STAND"
+            p.resultText = "Stand " .. total
+            FG:PlaySound("STAND")
+            self:AdvanceBlackjackTurn()
+        elseif action == "DOUBLE" then
+            if #p.cards ~= 2 or p.doubled then return end
+            local extra = p.bet
+            p.doubled = true
+            p.bet = p.bet + extra
+            p.collectedCopper = (p.collectedCopper or 0) + extra
+            -- Debit additional 1x stake straight from Table Bank (if insufficient, records negative Bank IOU cleanly!)
+            if p.name ~= self.state.host then
+                p.bankCopper = FG.Ledger:AdjustBank(p.name, -extra, "BET", self.state.sessionId, "Blackjack Double Down")
+            end
+            self:RecalcPot()
+            table.insert(p.cards, self:DrawCard())
+            local total = self:ScoreBlackjackHand(p.cards)
+            if total > 21 then
+                p.status = "BUST"
+                p.resultText = "DBL BUST " .. total
+                FG:PlaySound("LOSE")
+            else
+                p.status = "STAND"
+                p.resultText = "DBL " .. total
+                FG:PlaySound("CARD")
+            end
+            self:AdvanceBlackjackTurn()
+        end
+
+    elseif self.state.game == FG.GAMES.DICE then
+        if action ~= "ROLL" or self.state.turnIndex ~= idx or p.roll ~= nil then return end
+        self:ApplyDiceRoll(p, idx, math.random(1, 1000))
+        return
+
+    elseif self.state.game == FG.GAMES.DEATHROLL then
+        if action ~= "ROLL" or self.state.turnIndex ~= idx then return end
+        local maxR = math.max(1, self.state.deathrollMax or 1000)
+        self:ApplyDeathrollRoll(p, idx, math.random(1, maxR))
+        return
+
+    elseif self.state.game == FG.GAMES.SLOTS then
+        if action ~= "SPIN" or self.state.turnIndex ~= idx or p.status ~= "PLAYING" then return end
+        local r1 = SpinWeightedSlotSymbol()
+        local r2 = SpinWeightedSlotSymbol()
+        local r3 = SpinWeightedSlotSymbol()
+        local mult, label = self:EvaluateSlots(r1, r2, r3)
+        p.reels = { r1, r2, r3 }
+        p.mult = mult
+        p.status = "DONE"
+        p.resultText = label
+        self.state.turnIndex = 0
+
+        local sid = self.state.sessionId
+        local nextIdx = idx + 1
+        FG:After(1.35, function()
+            if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
+            if nextIdx <= #self.state.players then
+                self.state.turnIndex = nextIdx
+                self.state.players[nextIdx].status = "PLAYING"
+                self.state.players[nextIdx].resultText = "Your Turn!"
+                self:BroadcastState()
+                FG:FireCallback("STATE_UPDATED")
+                if FG.simMode then self:ScheduleSimBotTurn() end
+            else
+                self:CheckSlotsComplete()
+                self:BroadcastState()
+                FG:FireCallback("STATE_UPDATED")
+            end
+        end)
+
+    elseif self.state.game == FG.GAMES.POKER then
+        if self.state.turnIndex ~= idx or p.status ~= "PLAYING" then return end
+        local pk = self.state.poker
+        if not pk then return end
+        local betStep = pk.betStep or self:GetPokerUnitCopper()
+        local toCall = math.max(0, (pk.currentBet or 0) - (p.streetBet or 0))
+        local isHostSelf = (p.name == self.state.host)
+        local avail = isHostSelf
+            and (FG.simMode and math.max((GetMoney and GetMoney()) or 0, (self.state.betCopper or 100000) * 10) or ((GetMoney and GetMoney()) or 0))
+            or (FG.Ledger and FG.Ledger:GetBankBalance(p.name) or 0)
+
+        local verb, rawAmt = tostring(action or ""):match("^(%u+):?(%d*)$")
+        local customAdd = (rawAmt and rawAmt ~= "") and tonumber(rawAmt) or nil
+
+        if verb == "FOLD" then
+            p.status = "FOLD"
+            p.acted = true
+            p.resultText = "Folded"
+            FG:PlaySound("STAND")
+            self:AdvancePokerTurn(idx)
+        elseif verb == "CHECK" then
+            if toCall > 0 then return end
+            p.status = "WAITING"
+            p.acted = true
+            p.resultText = "Check"
+            FG:PlaySound("STAND")
+            self:AdvancePokerTurn(idx)
+        elseif verb == "CALL" then
+            if toCall <= 0 then return end
+            local pay = math.min(toCall, math.max(0, avail))
+            if pay > 0 then
+                if not isHostSelf then
+                    p.bankCopper = FG.Ledger:AdjustBank(p.name, -pay, "BET", self.state.sessionId, "Hold'em Call")
+                end
+                p.streetBet = (p.streetBet or 0) + pay
+                p.bet = (p.bet or 0) + pay
+                p.collectedCopper = (p.collectedCopper or 0) + pay
+                self:RecalcPot()
+            end
+            p.status = "WAITING"
+            p.acted = true
+            p.resultText = (pay < toCall) and ("All-In " .. FG:FormatMoneyPlain(pay)) or ("Call " .. FG:FormatMoneyPlain(pay))
+            FG:PlaySound("COIN")
+            self:AdvancePokerTurn(idx)
+        elseif verb == "BET" or verb == "RAISE" then
+            if (pk.streetRaises or 0) >= 2 then return end
+            local maxAdd = math.max(0, avail - toCall)
+            if maxAdd <= 0 then return end
+
+            local addAmt = customAdd or betStep
+            addAmt = math.floor(addAmt)
+            if addAmt > maxAdd then addAmt = maxAdd end
+            -- Enforce min raise = betStep unless going all-in with remaining stack
+            if addAmt < betStep and addAmt < maxAdd then
+                addAmt = math.min(betStep, maxAdd)
+            end
+            if addAmt <= 0 then return end
+
+            local newBet = (pk.currentBet or 0) + addAmt
+            local needed = newBet - (p.streetBet or 0)
+            if needed <= 0 or avail < needed then return end
+            local isAllIn = (not isHostSelf and needed >= avail)
+
+            if not isHostSelf then
+                p.bankCopper = FG.Ledger:AdjustBank(p.name, -needed, "BET", self.state.sessionId, (toCall == 0) and "Hold'em Bet" or "Hold'em Raise")
+            end
+            p.streetBet = newBet
+            p.bet = (p.bet or 0) + needed
+            p.collectedCopper = (p.collectedCopper or 0) + needed
+            pk.currentBet = newBet
+            pk.streetRaises = (pk.streetRaises or 0) + 1
+            self:RecalcPot()
+
+            -- Everyone else still in the hand must respond to the bet/raise!
+            for j = 1, #self.state.players do
+                local op = self.state.players[j]
+                if j ~= idx and op.status ~= "FOLD" then
+                    op.acted = false
+                end
+            end
+            p.status = "WAITING"
+            p.acted = true
+            if isAllIn then
+                p.resultText = "All-In " .. FG:FormatMoneyPlain(newBet)
+            else
+                p.resultText = ((toCall == 0) and "Bet " or "Raise ") .. FG:FormatMoneyPlain(newBet)
+            end
+            FG:PlaySound("COIN")
+            self:AdvancePokerTurn(idx)
+        else
+            return
+        end
+    end
+
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+    if self.state.game == FG.GAMES.SLOTS and action == "SPIN" then
+        FG:FireCallback("SLOTS_SPUN", p.name)
+    end
+    if FG.simMode and self.state.phase == FG.PHASE.PLAYING then
+        self:ScheduleSimBotTurn()
+    end
+end
+
+-- Automated AI turns for simulated bots when running Solo Simulator Mode (/gmate sim)
+function Games:ScheduleSimBotTurn()
+    if not FG.simMode or not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if self._simPending then return end
+
+    local cur = self:GetCurrentTurnPlayer()
+    if not cur or not FG:IsSimBot(cur.name) then return end
+
+    local sid = self.state.sessionId
+    self._simPending = true
+    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 1.0 or 0.65
+    FG:After(delay, function()
+        self._simPending = false
+        if not FG.simMode or not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
+            return
+        end
+        local active = self:GetCurrentTurnPlayer()
+        if not active or not FG:IsSimBot(active.name) then return end
+
+        if self.state.game == FG.GAMES.BLACKJACK then
+            local tot = self:ScoreBlackjackHand(active.cards or {})
+            self:HandlePlayerAction(active.name, (tot < 17) and "HIT" or "STAND")
+        elseif self.state.game == FG.GAMES.POKER then
+            local step = (self.state.poker and self.state.poker.betStep) or self:GetPokerUnitCopper()
+            local act = ChooseSimHoldemAction(active, self.state.poker, step)
+            self:HandlePlayerAction(active.name, act)
+        elseif self.state.game == FG.GAMES.DEATHROLL or self.state.game == FG.GAMES.DICE then
+            self:HandlePlayerAction(active.name, "ROLL")
+        elseif self.state.game == FG.GAMES.SLOTS then
+            self:HandlePlayerAction(active.name, "SPIN")
+        end
+    end)
+end
+
+-- Host helper to force-advance an AFK player so a game never stalls
+function Games:HostForceTurn()
+    if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    local cur = self:GetCurrentTurnPlayer()
+    if not cur then return end
+    if self.state.game == FG.GAMES.BLACKJACK then
+        self:HandlePlayerAction(cur.name, "STAND")
+    elseif self.state.game == FG.GAMES.POKER then
+        local toCall = math.max(0, (self.state.poker and self.state.poker.currentBet or 0) - (cur.streetBet or 0))
+        self:HandlePlayerAction(cur.name, (toCall == 0) and "CHECK" or "FOLD")
+    elseif self.state.game == FG.GAMES.DEATHROLL or self.state.game == FG.GAMES.DICE then
+        self:HandlePlayerAction(cur.name, "ROLL")
+    elseif self.state.game == FG.GAMES.SLOTS then
+        self:HandlePlayerAction(cur.name, "SPIN")
+    end
+end
+
+---------------------------------------------------------------------
+-- Round Settlement (Auto-Credits Table Bank!) & Compact Chat Summary
+---------------------------------------------------------------------
+function Games:FinalizeRound(headline)
+    self.state.phase = FG.PHASE.PAYOUT
+    self.state.finishBanner = headline or "Round Complete!"
+
+    local info = FG.GAME_INFO[self.state.game]
+    local gameShort = (info and info.short) or self.state.game
+
+    -- Log optional PvP rake to Host's Financial Journal
+    if (self.state.rakeCopper or 0) > 0 then
+        FG.Ledger:LogJournal("RAKE", self.state.host, self.state.rakeCopper, self.state.sessionId, gameShort .. " host rake (" .. (self.state.pvpRakePct or 0) .. "%)")
+    end
+
+    local payoutParts = {}
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local totalReturn = math.max(0, (p.collectedCopper or 0) + (p.net or 0))
+
+        p.nextVote = ""
+        if p.name == self.state.host then
+            p.payout = totalReturn
+            p.owesHost = 0
+            p.payoutPaid = true
+            p.bankCopper = (GetMoney and GetMoney()) or 0
+        else
+            p.payout = totalReturn
+            p.owesHost = 0
+            p.payoutPaid = true -- Credited immediately to Table Bank chip stack!
+            if totalReturn > 0 then
+                p.bankCopper = FG.Ledger:AdjustBank(p.name, totalReturn, "WIN", self.state.sessionId, gameShort .. ": " .. (p.resultText or "Return"))
+            else
+                p.bankCopper = FG.Ledger:GetBankBalance(p.name)
+            end
+        end
+
+        if (p.net or 0) > 0 then
+            table.insert(payoutParts, string.format("%s +%s", FG:ShortName(p.name), FG:FormatMoneyPlain(p.net)))
+        end
+    end
+
+    local compactLine = string.format("[Gamble Mate] %s: %s", gameShort, headline or "Complete")
+    if #payoutParts > 0 then
+        compactLine = compactLine .. " | Winners: " .. table.concat(payoutParts, ", ")
+    end
+    self.state.summaryLines = { compactLine }
+
+    self:RecordRoundToLedgerIfNeeded()
+    FG.Comm:SendGroupChat(self.state.summaryLines)
+
+    local meEntry = self:GetMyPlayerEntry()
+    if meEntry then
+        if (meEntry.mult or 0) >= 3 or (meEntry.resultText and meEntry.resultText:find("BLACKJACK", 1, true)) then
+            FG:PlaySound("JACKPOT")
+        elseif (meEntry.net or 0) > 0 then
+            FG:PlaySound("WIN")
+        elseif (meEntry.net or 0) < 0 then
+            FG:PlaySound("LOSE")
+        else
+            FG:PlaySound("STAND")
+        end
+    elseif self:IsHost() then
+        local hNet = (info and info.houseGame) and self:GetHouseNetCopper() or (self.state.rakeCopper or 0)
+        if hNet > 0 then
+            FG:PlaySound("WIN")
+        elseif hNet < 0 then
+            FG:PlaySound("LOSE")
+        else
+            FG:PlaySound("STAND")
+        end
+    end
+
+    FG:FireCallback("ROUND_SETTLED", self.state)
+    if FG.simMode then
+        self:ScheduleSimBotVotes()
+    end
+end
+
+function Games:AnnounceSummary()
+    if not self.state or not self.state.summaryLines or #self.state.summaryLines == 0 then
+        if self.state and self.state.phase == FG.PHASE.LOBBY then
+            local info = FG.GAME_INFO[self.state.game]
+            local ready = self:GetReadyPlayers()
+            local msg = string.format("[Gamble Mate] %s Lobby (%s bet) — %d funded in Table Bank.",
+                info and info.short or self.state.game,
+                FG:FormatMoneyPlain(self.state.betCopper),
+                #ready
+            )
+            FG.Comm:SendGroupChat(msg, true)
+        else
+            FG:PrintError("No round summary to post yet.")
+        end
+        return
+    end
+    FG.Comm:SendGroupChat(self.state.summaryLines, true)
+end
+
+function Games:RecordRoundToLedgerIfNeeded()
+    if not FG.Ledger then return end
+    if self.state.phase ~= FG.PHASE.PAYOUT then return end
+    if not self.state.sessionId or self.state.sessionId == 0 then return end
+    if FG.Ledger:HasRecordedSession(self.state.sessionId) then return end
+
+    self.state.ledgerRecorded = true
+    FG.Ledger:RecordSettledSession(self.state)
+end
+
+---------------------------------------------------------------------
+-- Compact Privacy-Safe State Serialization (Host -> Group)
+-- Strips Blackjack hole card until reveal & strips all Poker hands until Showdown!
+---------------------------------------------------------------------
+function Games:SerializeState()
+    local s = self.state
+    local battleStr = ""
+    if s.battle and s.battle.steps then
+        local stepParts = {}
+        for i = 1, #s.battle.steps do
+            local st = s.battle.steps[i]
+            table.insert(stepParts, string.format("%d-%d-%d-%d-%d-%d", st.attacker, st.dmg, st.crit, st.hp1, st.hp2, st.ab or 1))
+        end
+        battleStr = string.format("%d,%d,%s", s.battle.matchupId or 1, s.battle.winnerSide or 1, table.concat(stepParts, "~"))
+    end
+
+    local specParts = {}
+    for i = 1, #(s.spectators or {}) do
+        table.insert(specParts, FG:EscapeField(s.spectators[i]))
+    end
+
+    -- Wire secrecy: NEVER broadcast unrevealed Blackjack hole card!
+    local wireDealerCards = {}
+    if s.dealer and s.dealer.cards then
+        for i = 1, #s.dealer.cards do
+            if i == 2 and not s.dealer.revealHole then
+                wireDealerCards[i] = "??"
+            else
+                wireDealerCards[i] = s.dealer.cards[i]
+            end
+        end
+    end
+
+    local header = table.concat({
+        tostring(s.tableId or 0),
+        tostring(s.sessionId or 0),
+        tostring(s.rev or 0),
+        FG:EscapeField(s.host or ""),
+        tostring(s.game or FG.GAMES.BLACKJACK),
+        tostring(s.phase or FG.PHASE.IDLE),
+        tostring(s.betCopper or 0),
+        tostring(s.turnIndex or 0),
+        tostring(s.deathrollMax or 1000),
+        tostring(s.potCopper or 0),
+        (s.dealer and s.dealer.revealHole) and "1" or "0",
+        table.concat(wireDealerCards, ","),
+        s.deathrollLast and (FG:EscapeField(s.deathrollLast.player) .. "," .. tostring(s.deathrollLast.roll) .. "," .. tostring(s.deathrollLast.max)) or "",
+        tostring(s.battleMatchup or 1),
+        battleStr,
+        table.concat(specParts, ","),
+        FG:EscapeField(s.finishBanner or ""),
+        tostring(s.bjRules or "CASINO"),
+        tostring(s.deathrollStartCfg or 0),
+        tostring(s.deathrollMode or "ELIM"),
+        tostring(s.pokerMaxDiscard or 3),
+        s.pokerHostPlays and "1" or "0",
+        tostring(s.pvpRakePct or 0),
+        tostring(s.rakeCopper or 0),
+        s.poker and string.format("%s,%d,%d,%s,%d", s.poker.street or "PREFLOP", s.poker.currentBet or 0, s.poker.streetRaises or 0, table.concat(s.poker.board or {}, "~"), s.poker.betStep or self:GetPokerUnitCopper()) or "",
+        tostring(s.pokerStakePct or 10),
+    }, ":")
+
+    local hidePokerCards = (s.game == FG.GAMES.POKER and s.phase == FG.PHASE.PLAYING)
+    local pChunks = {}
+    for i = 1, #s.players do
+        local p = s.players[i]
+        local wireCards = p.cards or {}
+        if hidePokerCards and #wireCards > 0 then
+            wireCards = { "??", "??" }
+        elseif s.game == FG.GAMES.POKER and p.status == "FOLD" and #wireCards > 0 then
+            wireCards = { "??", "??" } -- Folded players keep their mucked cards private!
+        end
+        local pFields = {
+            FG:EscapeField(p.name),
+            tostring(p.bet or 0),
+            tostring(p.bankCopper or 0),
+            tostring(p.collectedCopper or 0),
+            p.paidBet and "1" or "0",
+            tostring(p.payout or 0),
+            tostring(p.net or 0),
+            FG:EscapeField(p.status or ""),
+            FG:EscapeField(p.resultText or ""),
+            table.concat(wireCards, ","),
+            p.roll and tostring(p.roll) or "",
+            table.concat(p.reels or {}, ","),
+            tostring(p.mult or 0),
+            p.doubled and "1" or "0",
+            tostring(p.side or 1),
+            FG:EscapeField(p.nextVote or ""),
+            tostring(p.streetBet or 0),
+        }
+        table.insert(pChunks, table.concat(pFields, ":"))
+    end
+
+    -- Note: summaryLines omitted from wire STATE to keep packets small & throttle-safe!
+    return header .. "|" .. table.concat(pChunks, ";")
+end
+
+function Games:DeserializeState(payload)
+    local top = FG:Split(payload, "|")
+    if #top < 2 then return nil end
+    local h = FG:Split(top[1], ":")
+    if #h < 12 then return nil end
+
+    local st = self:CreateEmptyState()
+    st.tableId = tonumber(h[1]) or 0
+    st.sessionId = tonumber(h[2]) or 0
+    st.rev = tonumber(h[3]) or 0
+    st.host = FG:UnescapeField(h[4])
+    if st.host == "" then st.host = nil end
+    st.game = h[5]
+    st.phase = h[6]
+    st.betCopper = tonumber(h[7]) or 100000
+    st.turnIndex = tonumber(h[8]) or 0
+    st.deathrollMax = tonumber(h[9]) or 1000
+    st.potCopper = tonumber(h[10]) or 0
+    st.dealer = {
+        revealHole = (h[11] == "1"),
+        cards = (h[12] and h[12] ~= "") and FG:Split(h[12], ",") or {},
+    }
+    if h[13] and h[13] ~= "" then
+        local dl = FG:Split(h[13], ",")
+        if #dl >= 3 then
+            st.deathrollLast = {
+                player = FG:UnescapeField(dl[1]),
+                roll = tonumber(dl[2]) or 0,
+                max = tonumber(dl[3]) or 1000,
+            }
+        end
+    end
+    st.battleMatchup = tonumber(h[14]) or 1
+    if h[15] and h[15] ~= "" then
+        local bf = FG:Split(h[15], ",")
+        if #bf >= 3 then
+            local steps = {}
+            local rawSteps = FG:Split(bf[3], "~")
+            for i = 1, #rawSteps do
+                local a, d, c, h1, h2, ab = rawSteps[i]:match("^(%d+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)$")
+                if not a then
+                    a, d, c, h1, h2 = rawSteps[i]:match("^(%d+)%-(%d+)%-(%d+)%-(%d+)%-(%d+)$")
+                end
+                if a then
+                    table.insert(steps, {
+                        attacker = tonumber(a), dmg = tonumber(d), crit = tonumber(c),
+                        hp1 = tonumber(h1), hp2 = tonumber(h2), ab = tonumber(ab) or 1,
+                    })
+                end
+            end
+            st.battle = { matchupId = tonumber(bf[1]) or st.battleMatchup, winnerSide = tonumber(bf[2]) or 1, steps = steps }
+        end
+    end
+    st.spectators = {}
+    if h[16] and h[16] ~= "" then
+        local spRaw = FG:Split(h[16], ",")
+        for i = 1, #spRaw do
+            local nm = FG:UnescapeField(spRaw[i])
+            if nm ~= "" then table.insert(st.spectators, nm) end
+        end
+    end
+    st.finishBanner = FG:UnescapeField(h[17] or "")
+    st.bjRules = (h[18] and h[18] ~= "") and h[18] or "CASINO"
+    st.deathrollStartCfg = tonumber(h[19]) or 0
+    st.deathrollMode = (h[20] and h[20] ~= "") and h[20] or "ELIM"
+    st.pokerMaxDiscard = tonumber(h[21]) or 3
+    st.pokerHostPlays = (h[22] == "1")
+    st.pvpRakePct = tonumber(h[23]) or 0
+    st.rakeCopper = tonumber(h[24]) or 0
+    st.pokerStakePct = tonumber(h[26]) or 10
+    if h[25] and h[25] ~= "" then
+        local pkf = FG:Split(h[25], ",")
+        local step = tonumber(pkf[5])
+        st.poker = {
+            street = pkf[1] or "PREFLOP",
+            currentBet = tonumber(pkf[2]) or 0,
+            streetRaises = tonumber(pkf[3]) or 0,
+            betStep = (step and step > 0) and step or self:GetPokerUnitCopper(st.betCopper, st.pokerStakePct),
+            board = (pkf[4] and pkf[4] ~= "") and FG:Split(pkf[4], "~") or {},
+        }
+    end
+
+    st.players = {}
+    if top[2] and top[2] ~= "" then
+        local pRows = FG:Split(top[2], ";")
+        for i = 1, #pRows do
+            local pf = FG:Split(pRows[i], ":")
+            if #pf >= 13 then
+                local reelsRaw = (pf[12] ~= "") and FG:Split(pf[12], ",") or {}
+                local reelsNum = {}
+                for r = 1, #reelsRaw do reelsNum[r] = tonumber(reelsRaw[r]) or 1 end
+                table.insert(st.players, {
+                    name = FG:UnescapeField(pf[1]),
+                    bet = tonumber(pf[2]) or 0,
+                    bankCopper = tonumber(pf[3]) or 0,
+                    collectedCopper = tonumber(pf[4]) or 0,
+                    paidBet = (pf[5] == "1"),
+                    payout = tonumber(pf[6]) or 0,
+                    owesHost = 0,
+                    net = tonumber(pf[7]) or 0,
+                    payoutPaid = true,
+                    status = FG:UnescapeField(pf[8]),
+                    resultText = FG:UnescapeField(pf[9]),
+                    cards = (pf[10] ~= "") and FG:Split(pf[10], ",") or {},
+                    roll = (pf[11] ~= "") and tonumber(pf[11]) or nil,
+                    reels = reelsNum,
+                    mult = tonumber(pf[13]) or 0,
+                    doubled = (pf[14] == "1"),
+                    side = tonumber(pf[15]) or 1,
+                    nextVote = FG:UnescapeField(pf[16] or ""),
+                    streetBet = tonumber(pf[17]) or 0,
+                })
+            end
+        end
+    end
+
+    return st
+end
+
+function Games:BroadcastState()
+    if not self:IsHost() then return end
+    self.state.rev = (self.state.rev or 0) + 1
+    self:PersistActiveSession()
+    FG.Comm:Send("STATE", self:SerializeState())
+end
+
+function Games:OnReceiveState(sender, payload)
+    if FG.simMode then return end
+    if FG:IsMe(sender) then return end
+    -- A real Host NEVER lets another group member overwrite its active table!
+    if self:IsHost() and self:HasActiveSession() then return end
+
+    local newState = self:DeserializeState(payload)
+    if not newState or not newState.host then return end
+    local normSender = FG:NormalizeName(sender)
+    if normSender ~= FG:NormalizeName(newState.host) then return end
+
+    -- Table authority & monotonic revision check:
+    if self:HasActiveSession() and self.state.host then
+        if self.state.host ~= newState.host then
+            -- Refuse hijack while our pinned host is still in the group!
+            if FG:IsPlayerInGroup(self.state.host) then
+                return
+            end
+        elseif self.state.tableId == newState.tableId and (newState.rev or 0) <= (self._lastAcceptedRev or 0) then
+            return -- Ignore stale/out-of-order snapshot!
+        end
+    end
+
+    local prevPhase = self.state and self.state.phase
+    local prevSessionId = self.state and self.state.sessionId
+    local prevTableId = self.state and self.state.tableId
+    local prevBet = self.state and self.state.betCopper
+    local prevReels = {}
+    local prevRolls = {}
+    local prevDrLast = self.state and self.state.deathrollLast and (self.state.deathrollLast.player .. ":" .. tostring(self.state.deathrollLast.roll)) or ""
+    if self.state then
+        for i = 1, #(self.state.players or {}) do
+            local p = self.state.players[i]
+            prevReels[p.name] = #(p.reels or {})
+            prevRolls[p.name] = p.roll
+        end
+    end
+
+    self._lastAcceptedRev = newState.rev or 0
+    self.state = newState
+
+    -- Alert players immediately whenever the Host raises or lowers the table buy-in!
+    if newState.phase == FG.PHASE.PLAYING then
+        self._betChangedNotice = nil
+    elseif prevTableId and prevTableId > 0 and prevTableId == newState.tableId
+        and prevBet and prevBet > 0 and (newState.betCopper or 0) ~= prevBet then
+        local dir = ((newState.betCopper or 0) > prevBet) and "raised" or "lowered"
+        self._betChangedNotice = {
+            from = prevBet,
+            to   = newState.betCopper,
+            dir  = dir,
+            sid  = newState.sessionId or 0,
+        }
+        FG:PlaySound("START")
+        FG:Print(string.format(
+            "%sSTAKES CHANGED!|r %s %s the buy-in from %s to %s. Click Continue to accept, Deposit to top up, or Cash Out!",
+            FG.COLORS.ORANGE, FG:ShortName(newState.host), dir, FG:FormatMoney(prevBet), FG:FormatMoney(newState.betCopper)
+        ))
+    end
+
+    -- Re-attach locally received private Poker cards during PLAYING!
+    if newState.game == FG.GAMES.POKER and newState.phase == FG.PHASE.PLAYING and self._myPrivatePokerHand then
+        if self._myPrivatePokerHand.tableId == newState.tableId and self._myPrivatePokerHand.sessionId == newState.sessionId then
+            local me = self:GetMyPlayerEntry()
+            if me then me.cards = self._myPrivatePokerHand.cards end
+        end
+    end
+
+    if newState.game == FG.GAMES.SLOTS then
+        for i = 1, #newState.players do
+            local p = newState.players[i]
+            if #(p.reels or {}) == 3 and (prevReels[p.name] or 0) < 3 then
+                FG:FireCallback("SLOTS_SPUN", p.name)
+            end
+        end
+    elseif newState.game == FG.GAMES.DICE then
+        for i = 1, #newState.players do
+            local p = newState.players[i]
+            if p.roll and prevRolls[p.name] ~= p.roll then
+                FG:FireCallback("DICE_ROLLED", p.name, p.roll, 1000)
+            end
+        end
+    elseif newState.game == FG.GAMES.DEATHROLL and newState.deathrollLast then
+        local curDrKey = newState.deathrollLast.player .. ":" .. tostring(newState.deathrollLast.roll)
+        if curDrKey ~= prevDrLast then
+            FG:FireCallback("DICE_ROLLED", newState.deathrollLast.player, newState.deathrollLast.roll, newState.deathrollLast.max)
+        end
+    elseif newState.game == FG.GAMES.BATTLE and newState.phase == FG.PHASE.PLAYING and newState.battle and prevSessionId ~= newState.sessionId then
+        FG:FireCallback("BATTLE_STARTED", newState.battle)
+    end
+
+    if newState.phase == FG.PHASE.PAYOUT and (prevPhase ~= FG.PHASE.PAYOUT or prevSessionId ~= newState.sessionId) then
+        self:RecordRoundToLedgerIfNeeded()
+        local me = self:GetMyPlayerEntry()
+        if me then
+            if (me.mult or 0) >= 3 or (me.resultText and me.resultText:find("BLACKJACK", 1, true)) then
+                FG:PlaySound("JACKPOT")
+            elseif (me.net or 0) > 0 then
+                FG:PlaySound("WIN")
+            elseif (me.net or 0) < 0 then
+                FG:PlaySound("LOSE")
+            else
+                FG:PlaySound("STAND")
+            end
+        end
+        FG:FireCallback("ROUND_SETTLED", newState)
+    end
+
+    FG:FireCallback("STATE_UPDATED")
+end
