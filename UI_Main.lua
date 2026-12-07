@@ -2602,18 +2602,26 @@ function UI:BuildStageRace(parent)
     turfGrad:SetPoint("BOTTOMRIGHT", track, "BOTTOMRIGHT", -1, 1)
     T:Gradient(turfGrad, "HORIZONTAL", { 0.05, 0.14, 0.08, 0.36 }, { 0.12, 0.09, 0.04, 0.28 })
 
-    -- Start Gate Line (x = 58) & Mid-Track Marker (x = 315)
+    -- Dedicated Left Starting-Stall Column (x = 1..142) so lane nameplates NEVER block the 3D mounts!
+    local stallBg = track:CreateTexture(nil, "BACKGROUND", nil, -4)
+    stallBg:SetPoint("TOPLEFT", track, "TOPLEFT", 1, -1)
+    stallBg:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 1, 1)
+    stallBg:SetWidth(141)
+    stallBg:SetTexture("Interface\\Buttons\\WHITE8X8")
+    stallBg:SetVertexColor(0.03, 0.04, 0.06, 0.88)
+
+    -- Start Gate Line (x = 142) & Mid-Track 50% Marker (x = 359)
     local startLine = track:CreateTexture(nil, "BACKGROUND", nil, -3)
     startLine:SetTexture("Interface\\Buttons\\WHITE8X8")
-    startLine:SetPoint("TOPLEFT", track, "TOPLEFT", 58, -2)
-    startLine:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 58, 2)
+    startLine:SetPoint("TOPLEFT", track, "TOPLEFT", 142, -2)
+    startLine:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 142, 2)
     startLine:SetWidth(2)
-    startLine:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.35)
+    startLine:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.45)
 
     local midLine = track:CreateTexture(nil, "BACKGROUND", nil, -3)
     midLine:SetTexture("Interface\\Buttons\\WHITE8X8")
-    midLine:SetPoint("TOPLEFT", track, "TOPLEFT", 318, -2)
-    midLine:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 318, 2)
+    midLine:SetPoint("TOPLEFT", track, "TOPLEFT", 359, -2)
+    midLine:SetPoint("BOTTOMLEFT", track, "BOTTOMLEFT", 359, 2)
     midLine:SetWidth(1)
     midLine:SetVertexColor(1, 1, 1, 0.08)
 
@@ -2706,13 +2714,13 @@ function UI:BuildStageRace(parent)
         local lane = self.raceLanes[i]
 
         local plate = CreateFrame("Frame", nil, ov)
-        plate:SetSize(166, 20)
-        T:Fill(plate, { 0.04, 0.05, 0.08, 0.78 }, "BACKGROUND", -4, 0)
+        plate:SetSize(132, 20)
+        T:Fill(plate, { 0.05, 0.06, 0.09, 0.90 }, "BACKGROUND", -4, 0)
         plate._border = T:Border(plate, { 1, 1, 1, 0.14 }, 1, 0)
         local pTxt = plate:CreateFontString(nil, "OVERLAY")
         pTxt:SetFontObject(T.F.small)
-        pTxt:SetPoint("LEFT", plate, "LEFT", 6, 0)
-        pTxt:SetPoint("RIGHT", plate, "RIGHT", -6, 0)
+        pTxt:SetPoint("LEFT", plate, "LEFT", 5, 0)
+        pTxt:SetPoint("RIGHT", plate, "RIGHT", -5, 0)
         pTxt:SetJustifyH("LEFT")
         pTxt:SetWordWrap(false)
         plate.text = pTxt
@@ -6078,8 +6086,9 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
 
     self:SyncRaceLayers()
     local laneH = math.floor(192 / count)
-    local startX = 62
-    local finishX = 562
+    local gateX = 144
+    local startX = 172
+    local finishX = 568
     local spanX = finishX - startX
 
     -- Live leaderboard rank order
@@ -6129,12 +6138,12 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             end
 
             lane.rail:ClearAllPoints()
-            lane.rail:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", startX, topY - laneH + 3)
-            lane.rail:SetWidth(math.max(2, mx - startX))
+            lane.rail:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", gateX, topY - laneH + 3)
+            lane.rail:SetWidth(math.max(2, mx - gateX))
             lane.rail:SetVertexColor(mt.rgb[1], mt.rgb[2], mt.rgb[3], isWin and 0.95 or 0.60)
             lane.rail:Show()
 
-            -- Position 3D Mount Model smoothly along the lane!
+            -- Position 3D Mount Model smoothly along the open track (x = 172..568, never blocked by nameplates!)
             local mdlH = math.min(96, math.max(58, laneH + 32))
             local mdlW = math.floor(mdlH * 1.32)
             lane.model:SetSize(mdlW, mdlH)
@@ -6142,24 +6151,24 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             lane.model:SetPoint("CENTER", self.raceTrack, "TOPLEFT", mx, midY + 4)
             lane.model:Show()
 
-            -- Lane Nameplate on top-most overlay (LEFT side of lane, never collides with others!)
+            -- Compact Lane Nameplate inside dedicated left Starting-Stall Column (x = 5..137, zero overlap!)
             local rk = rankOf[i] or i
             local rkCol = (rk == 1) and T:Hex("gold") or T:Hex("muted")
             local nameCol = isWin and T:Hex("gold") or (isMe and T:Hex("emerald") or mt.color)
             lane.plate:ClearAllPoints()
-            lane.plate:SetPoint("LEFT", self.raceOverlay, "TOPLEFT", 6, midY)
+            lane.plate:SetPoint("LEFT", self.raceOverlay, "TOPLEFT", 5, midY)
             lane.plate._border:SetColor(isWin and T.C.gold or (isMe and T.C.emerald or { mt.rgb[1], mt.rgb[2], mt.rgb[3], 0.35 }))
-            lane.plate.text:SetText(string.format("%s#%d|r %s%s|r %s· %s|r", rkCol, rk, nameCol, mName, T:Hex("muted"), FG:ShortName(p.name)))
+            lane.plate.text:SetText(string.format("%s#%d|r %s%s|r", rkCol, rk, nameCol, mName))
             lane.plate:Show()
 
             -- Surge speed-streak & floating pop right beside mount
             local evTxt = eventTexts and eventTexts[i] or nil
             if evTxt and evTxt ~= "" then
                 lane.popTxt:ClearAllPoints()
-                lane.popTxt:SetPoint("BOTTOM", self.raceOverlay, "TOPLEFT", math.min(548, mx), midY + 12)
+                lane.popTxt:SetPoint("BOTTOM", self.raceOverlay, "TOPLEFT", math.max(176, math.min(548, mx)), midY + 12)
                 lane.popTxt:SetText(evTxt)
                 lane.popTxt:Show()
-                if evTxt:find("TURBO", 1, true) or evTxt:find("NITRO", 1, true) or evTxt:find("SPRINT", 1, true) then
+                if (mx - 18) > (gateX + 8) and (evTxt:find("TURBO", 1, true) or evTxt:find("NITRO", 1, true) or evTxt:find("SPRINT", 1, true)) then
                     lane.dust:ClearAllPoints()
                     lane.dust:SetPoint("RIGHT", self.raceTrack, "TOPLEFT", mx - 18, midY)
                     lane.dust:Show()
