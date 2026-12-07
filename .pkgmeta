@@ -4,6 +4,7 @@ ignore:
   - .github
   - .gitignore
   - .pkgmeta
+  - docs
   - "*.zip"
   - "*.png"
   - "*.jpg"

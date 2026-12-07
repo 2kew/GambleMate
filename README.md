@@ -2,6 +2,8 @@
 
 Turn raid downtime, trash pulls, and city hangouts into a full synchronized casino — built from the ground up for **5-man parties up to 40-man raids**, with live **3D models**, **Table Bank escrow**, **cross-guild stat tracking**, and **100% Blizzard ToS compliance**.
 
+![Gamble Mate Main Table & Raid Lobby](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_home.png)
+
 ---
 
 ## 6 Synchronized PvP Games
@@ -10,20 +12,32 @@ Turn raid downtime, trash pulls, and city hangouts into a full synchronized casi
 Split into **Team Crimson vs. Team Azure** (strict even teams, from **1v1 up to 20v20**) with live 3D character models lining up on both sides of the rope. When the `3... 2... 1... GO!` countdown drops, alternate **`A`** and **`D`** (or click the pull buttons) as fast as you can to drag the enemy team into the pit!
 - Includes a floating, **Details!-style Tug Meter** docked alongside the table showing live ranked class-colored bars, team pips, and toggleable **PPS / PPM** pull speeds — plus an MVP puller callout at payout.
 
+![3D Raid Tug of War](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_tug.png)
+
 ### 2. 3D Battle Arena
 Watch iconic Azeroth champions (*Hogger vs. Murloc*, *Nefarian vs. Onyxia*, *Baron Geddon vs. Patchwerk*, *Thrall vs. Bolvar*, *Kel'Thuzad vs. Jaina*) clash inside a unified 3D arena with real Classic combat animations and spell effects. Supports up to **40-man** parimutuel side-backing with live Tote odds.
 
+![3D Battle Arena — Baron Geddon vs. Patchwerk](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_arena.png)
+
 ### 3. 3D Mount Derby
-Up to 6 racing lanes with color-matched lane silks, funny custom mount names, and 3D galloping mounts featuring mid-race surges and stumbles. Unlimited trackside **Rail Bettors** can back any mount in a shared parimutuel Derby pot.
+Up to 6 racing lanes with color-matched lane silks, funny custom mount names, and 3D galloping mounts featuring mid-race surges (`NITRO!`) and stumbles (`TRIPPED!`). Unlimited trackside **Rail Bettors** can back any mount in a shared parimutuel Derby pot.
+
+![3D Mount Derby — Lobby & Side Betting](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_mount1.png)
+
+![3D Mount Derby — Live 3D Race](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_mount2.png)
 
 ### 4. High Roll (Simultaneous 40-Man)
 Classic `/roll 1-1000` showdown where the entire raid rolls at once — upgraded with a **3D Character Spotlight & tumbling 3D dice animations** as players throw their rolls across the felt.
+
+![High Roll — 3D Character Spotlight & Tumbling Dice](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_highroll.png)
 
 ### 5. Deathroll
 Up to 8 active rollers (**Last Man Standing** or **Sudden Death**) powered by genuine Blizzard `/roll` results, featuring **3D Character & tumbling dice animations**, pulsing `"YOUR TURN TO ROLL!"` turn alerts, and a **Rail Side-Pot** so the rest of the raid can bet behind their favorite roller.
 
 ### 6. Texas Hold'em (5-Man)
 A tight 5-seat party ring with **true private hole cards** (never exposed over the wire until showdown), Flop/Turn/River betting, custom bet/raise sizing, optional dealer-only host mode, and a **Rail Side-Pot** (+20% Main Pot bonus).
+
+![Texas Hold'em (5-Man) — Flop & Rail Side Betting](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_poker.png)
 
 ---
 
