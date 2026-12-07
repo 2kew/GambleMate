@@ -5,6 +5,7 @@
 ## Version: 2.3.0
 ## SavedVariables: GambleMateDB
 ## X-Curse-Project-ID: 1856687
+## X-Wago-ID: EGPagjN1
 
 Core.lua
 UI_Theme.lua
