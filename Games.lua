@@ -1316,7 +1316,7 @@ function Games:CashOutFromBank(playerName, copperPaid, note)
 end
 
 function Games:GetHostLiquidityStatus()
-    local hostGold = FG.simMode and 50000000 or ((GetMoney and GetMoney()) or 0) -- 5,000g virtual bankroll in Sim Mode
+    local hostGold = FG.simMode and 500000000 or ((GetMoney and GetMoney()) or 0) -- 50,000g virtual bankroll in Sim Mode (covers 40-man raids!)
     local obligations = (FG.Ledger and FG.Ledger:GetTotalBankLiability()) or 0
     local freeGold = hostGold - obligations
     local bet = (self.state and self.state.betCopper) or 0
@@ -1453,6 +1453,36 @@ function Games:ClaimHost(gameId, betCopper)
     end
     FG:FireCallback("STATE_UPDATED")
     return true
+end
+
+-- Dynamically adds or trims Sim Bots when switching between 4 / 10 / 20 / 40-man raid size in Lobby!
+function Games:SyncSimLobbyRoster()
+    if not FG.simMode or not self:IsHost() or not self:HasActiveSession() then return end
+    if self.state.phase ~= FG.PHASE.LOBBY then return end
+    local allowed = {}
+    for i = 1, #FG.SIM_BOTS do
+        allowed[FG.SIM_BOTS[i].fullName] = true
+    end
+    -- Trim bots above the newly selected raid size
+    for i = #self.state.players, 1, -1 do
+        local nm = self.state.players[i].name
+        if FG:IsSimBot(nm) and not allowed[nm] then
+            table.remove(self.state.players, i)
+        end
+    end
+    -- Add any newly enabled bots and seed their virtual stacks
+    local bet = self.state.betCopper or 100000
+    for i = 1, #FG.SIM_BOTS do
+        local b = FG.SIM_BOTS[i]
+        if b.defaultPaid and FG.Ledger and FG.Ledger:GetBankBalance(b.fullName) == 0 then
+            FG.Ledger:AdjustBank(b.fullName, bet * 10, "DEPOSIT", self.state.sessionId or 0, "Sim Bot starting stack")
+        end
+        self:AddPlayerInternal(b.fullName)
+    end
+    self:NormalizeSeatAndRailRoles(false)
+    self:RefreshPlayerBanks()
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
 end
 
 function Games:HostChangeBuyIn(newBetCopper)
@@ -1669,11 +1699,13 @@ function Games:AddPlayerInternal(fullName)
         defMountName = self:GetRaceMount(defMountId).name
     end
 
-    -- Auto-assign SEAT up to game cap; overflow players seamlessly join as RAIL / Bet-Behind bettors!
+    -- Auto-assign SEAT up to game cap; overflow players seamlessly join as RAIL / Bet-Behind bettors (spread across active seats)!
     local maxS = self:GetMaxActiveSeats(self.state.game)
     local curSeats = self:GetSeatPlayers(false)
+    local curRails = self:GetRailPlayers(false)
     local role = (maxS > 0 and #curSeats >= maxS) and "RAIL" or "SEAT"
-    local backTarget = (role == "RAIL" and curSeats[1]) and curSeats[1].name or ""
+    local targetSeat = (role == "RAIL" and #curSeats > 0) and curSeats[(#curRails % #curSeats) + 1] or nil
+    local backTarget = targetSeat and targetSeat.name or ""
 
     local entryRow = {
         name = norm,
@@ -3671,12 +3703,13 @@ function Games:ScheduleSimBotTurn()
     if self._simPending then return end
 
     local cur = self:GetCurrentTurnPlayer()
+    local unrolledBots = 0
     if self.state.game == FG.GAMES.DICE then
         for i = 1, #self.state.players do
             local cand = self.state.players[i]
             if FG:IsSimBot(cand.name) and cand.roll == nil then
-                cur = cand
-                break
+                unrolledBots = unrolledBots + 1
+                if not cur then cur = cand end
             end
         end
     end
@@ -3685,13 +3718,31 @@ function Games:ScheduleSimBotTurn()
     local sid = self.state.sessionId
     local targetName = cur.name
     self._simPending = true
-    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 1.0 or 0.55
+    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 0.85 or 0.50
+    if self.state.game == FG.GAMES.DICE and unrolledBots > 4 then
+        delay = 0.12 -- Fast simultaneous raid-roll cadence so 10/20/40-man High Roll pops rapidly!
+    end
     FG:After(delay, function()
         self._simPending = false
         if not FG.simMode or not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
             return
         end
-        local active = (self.state.game == FG.GAMES.DICE) and self:GetPlayerEntry(targetName) or self:GetCurrentTurnPlayer()
+        if self.state.game == FG.GAMES.DICE then
+            -- In big 20/40-man raids, roll a quick burst of 2-3 bots per tick so it feels like a live raid rolling at once!
+            local burst = (unrolledBots >= 15) and 3 or ((unrolledBots >= 7) and 2 or 1)
+            local rolled = 0
+            for i = 1, #self.state.players do
+                if self.state.phase ~= FG.PHASE.PLAYING then break end
+                local cand = self.state.players[i]
+                if FG:IsSimBot(cand.name) and cand.roll == nil then
+                    self:HandlePlayerAction(cand.name, "ROLL")
+                    rolled = rolled + 1
+                    if rolled >= burst then break end
+                end
+            end
+            return
+        end
+        local active = self:GetCurrentTurnPlayer()
         if not active or not FG:IsSimBot(active.name) then return end
 
         if self.state.game == FG.GAMES.BLACKJACK then
@@ -3701,7 +3752,7 @@ function Games:ScheduleSimBotTurn()
             local step = (self.state.poker and self.state.poker.betStep) or self:GetPokerUnitCopper()
             local act = ChooseSimHoldemAction(active, self.state.poker, step)
             self:HandlePlayerAction(active.name, act)
-        elseif self.state.game == FG.GAMES.DEATHROLL or self.state.game == FG.GAMES.DICE then
+        elseif self.state.game == FG.GAMES.DEATHROLL then
             self:HandlePlayerAction(active.name, "ROLL")
         elseif self.state.game == FG.GAMES.SLOTS then
             self:HandlePlayerAction(active.name, "SPIN")

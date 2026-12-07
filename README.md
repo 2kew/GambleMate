@@ -16,11 +16,11 @@ Synchronized party & raid casino addon for **World of Warcraft Classic** & **WoW
 - **Table Bank Escrow** — Deposit once into the Table Bank to play continuous rounds without trading after every hand, then request a cash-out anytime.
 - **Assisted Trade Helper** — Docks cleanly beside the Blizzard trade window to pre-fill and reconcile exact gold amounts. Never auto-accepts trades (100% Blizzard ToS compliant).
 - **Private & Raid-Friendly** — Syncs over throttled addon comms and posts only concise party/raid summaries (never spams Say, Yell, Trade, or Whisper).
-- **Win/Loss Ledger & Solo Simulator** — Tracks lifetime P&L, win rates, and journal entries, plus a built-in `SIM` mode with 3 bots for solo testing.
+- **Win/Loss Ledger & Raid Simulator** — Tracks lifetime P&L, win rates, and journal entries, plus a built-in `SIM` mode supporting **4-, 10-, 20-, and 40-man** simulated raids for solo testing.
 
 ## Slash Commands
 - `/gmate` (or `/gamble`, `/gamblemate`) — Toggle the main gambling table
-- `/gmate sim` — Toggle Solo Simulator Mode (test solo with 3 bots)
+- `/gmate sim [4|10|20|40]` — Toggle Solo Simulator Mode (test solo with 4-, 10-, 20-, or 40-man raids!)
 - `/gmate stats` — Open the Win/Loss & Lifetime Ledger window
 - `/gmate host` — Open table and claim Host
 - `/gmate sync` — Ping your party/raid for Gamble Mate users

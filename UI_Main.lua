@@ -275,14 +275,24 @@ function UI:BuildHeader(f)
     wordmark:SetText(T:Hex("text") .. "Gamble|r " .. T:Hex("gold") .. "Mate|r")
     self.wordmark = wordmark
 
-    -- Clickable Mode / Sync status pill (replaces old Sync button!)
+    -- Clickable Mode / Sync status pill (in SIM mode, cycles 4 / 10 / 20 / 40-man raid size!)
     local modePill = T:Chip(hdr, "SOLO", "neutral", { dot = true, clickable = true, height = 20 })
     modePill:SetPoint("LEFT", wordmark, "RIGHT", 10, 0)
     modePill:SetScript("OnClick", function()
         FG:PlaySound("CLICK")
-        FG.Comm:PingGroup(true)
+        if FG.simMode then
+            FG:CycleSimSize()
+        else
+            FG.Comm:PingGroup(true)
+        end
     end)
-    T:AttachTooltip(modePill, "Group Sync Status", "Click to re-sync with your party or raid.", "ANCHOR_BOTTOM")
+    T:AttachTooltip(modePill, "Group / Sim Raid Size", function()
+        if FG.simMode then
+            return string.format("Currently simulating a %d-man group (You + %d bots).\nClick to cycle: 4-man -> 10-man -> 20-man -> 40-man Raid!\nOr type /gmate sim 10 | 20 | 40.",
+                FG.simSize or 4, #(FG.SIM_BOTS or {}))
+        end
+        return "Click to re-sync with your party or raid."
+    end, "ANCHOR_BOTTOM")
     self.modePill = modePill
 
     -- Nav tabs: Table | Bank (with badge) | Ledger
@@ -344,7 +354,7 @@ function UI:BuildHeader(f)
         FG:PlaySound("CLICK")
         FG:ToggleSimMode()
     end)
-    simBtn:SetTooltip("Solo Simulator Mode", "Test every game, 3D Arena, and Table Bank solo against 3 sandboxed bots.", "ANCHOR_BOTTOM")
+    simBtn:SetTooltip("Solo Simulator Mode", "Test every game solo with 4-, 10-, 20-, or 40-man simulated raids (click the violet SIM pill or type /gmate sim 40 to change size).", "ANCHOR_BOTTOM")
     self.simBtn = simBtn
 
     -- Gear Settings Popover Button
@@ -408,13 +418,25 @@ function UI:BuildSoloEmptyState(parent)
     body:SetWidth(420)
     body:SetJustifyH("CENTER")
     body:SetPoint("TOP", title, "BOTTOM", 0, -12)
-    body:SetText("Gamble Mate tables sync across your party or raid. Join a group to host or take a seat — or practise solo against three simulated players.")
+    body:SetText("Gamble Mate tables sync across your party or raid. Join a group to host or take a seat — or launch the Solo Simulator for 4-, 10-, 20-, or 40-man raid testing.")
+
+    local simSizeSeg = T:Segmented(p, 296, 26, {
+        { id = 4,  label = "4-Man",  tooltip = "Simulate a 4-player party (You + 3 bots)." },
+        { id = 10, label = "10-Man", tooltip = "Simulate a 10-man raid (tests seat caps + rail betting!)." },
+        { id = 20, label = "20-Man", tooltip = "Simulate a 20-man raid (tests seat caps + rail betting!)." },
+        { id = 40, label = "40-Man", tooltip = "Simulate a full 40-man raid (tests full raid scaling!)." },
+    }, function(val)
+        FG:SetSimSize(val, true)
+    end, { gold = true })
+    simSizeSeg:SetPoint("TOP", body, "BOTTOM", 0, -16)
+    simSizeSeg:SetSelected(FG.simSize or 4)
+    self.soloSimSizeSeg = simSizeSeg
 
     local simCTA = T:Button(p, "primary", "L", "Launch simulator", { width = 186 })
-    simCTA:SetPoint("TOP", body, "BOTTOM", -78, -26)
+    simCTA:SetPoint("TOP", simSizeSeg, "BOTTOM", -74, -14)
     simCTA:SetScript("OnClick", function()
         FG:PlaySound("START")
-        FG:ToggleSimMode(true)
+        FG:ToggleSimMode(true, FG.simSize or 4)
     end)
 
     local ledCTA = T:Button(p, "secondary", "L", "Open ledger", { width = 136, icon = FG.ICONS.BOOK })
@@ -424,7 +446,7 @@ function UI:BuildSoloEmptyState(parent)
         if FG.UI_Stats then FG.UI_Stats:Show() end
     end)
 
-    local hints = { "/gmate sim", "/gmate stats", "/gmate host" }
+    local hints = { "/gmate sim 10", "/gmate sim 20", "/gmate sim 40", "/gmate stats" }
     local totalW = 0
     local chips = {}
     for i = 1, #hints do
@@ -434,7 +456,7 @@ function UI:BuildSoloEmptyState(parent)
     end
     local cx = -math.floor(totalW / 2)
     for i = 1, #chips do
-        chips[i]:SetPoint("TOPLEFT", p, "TOP", cx, -396)
+        chips[i]:SetPoint("TOPLEFT", p, "TOP", cx, -424)
         cx = cx + chips[i]:GetWidth() + 8
     end
 
@@ -5486,7 +5508,7 @@ function UI:Refresh()
     -- Header Mode / Sync Pill
     if FG.simMode then
         self.modePill:SetTone("violet")
-        self.modePill:SetText("SIM · 3 BOTS")
+        self.modePill:SetText(string.format("SIM · %d-MAN", FG.simSize or 4))
     elseif not inGroup then
         self.modePill:SetTone("neutral")
         self.modePill:SetText("SOLO")
@@ -5495,6 +5517,10 @@ function UI:Refresh()
         local gtype = FG:GetGroupType()
         self.modePill:SetTone((synced == total) and "emerald" or "azure")
         self.modePill:SetText(string.format("%s · %d/%d", gtype, synced, total))
+    end
+
+    if self.soloSimSizeSeg and not inGroup then
+        self.soloSimSizeSeg:SetSelected(FG.simSize or 4)
     end
 
     -- Header Sim Pill

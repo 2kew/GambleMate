@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.2.0"
+FG.VERSION = "2.2.1"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -253,24 +253,113 @@ function FG:IsMe(name)
 end
 
 ---------------------------------------------------------------------
--- Solo Simulator Mode (Test all games, bots, trades, & 3D arena solo)
+-- Solo Simulator Mode (Test 4-, 10-, 20-, or 40-man raids solo!)
 ---------------------------------------------------------------------
 FG.simMode = false
-FG.SIM_BOTS = {
-    { fullName = "Jaina-SimBot",    shortName = "Jaina",    class = "MAGE",    defaultPaid = true  },
-    { fullName = "Uther-SimBot",    shortName = "Uther",    class = "PALADIN", defaultPaid = true  },
-    { fullName = "Sylvanas-SimBot", shortName = "Sylvanas", class = "HUNTER",  defaultPaid = false },
+FG.SIM_SIZE_PRESETS = { 4, 10, 20, 40 }
+FG.simSize = 4
+
+-- 39 iconic Azeroth bots (+ you = up to full 40-man raid!)
+FG.SIM_BOT_POOL = {
+    { fullName = "Jaina-SimBot",       shortName = "Jaina",       class = "MAGE",    defaultPaid = true  },
+    { fullName = "Uther-SimBot",       shortName = "Uther",       class = "PALADIN", defaultPaid = true  },
+    { fullName = "Sylvanas-SimBot",    shortName = "Sylvanas",    class = "HUNTER",  defaultPaid = false },
+    { fullName = "Thrall-SimBot",      shortName = "Thrall",      class = "SHAMAN",  defaultPaid = true  },
+    { fullName = "Bolvar-SimBot",      shortName = "Bolvar",      class = "PALADIN", defaultPaid = true  },
+    { fullName = "Varian-SimBot",      shortName = "Varian",      class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Tirion-SimBot",      shortName = "Tirion",      class = "PALADIN", defaultPaid = true  },
+    { fullName = "Khadgar-SimBot",     shortName = "Khadgar",     class = "MAGE",    defaultPaid = true  },
+    { fullName = "Malfurion-SimBot",   shortName = "Malfurion",   class = "DRUID",   defaultPaid = true  },
+    { fullName = "Tyrande-SimBot",     shortName = "Tyrande",     class = "PRIEST",  defaultPaid = true  },
+    { fullName = "Cairne-SimBot",      shortName = "Cairne",      class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Voljin-SimBot",      shortName = "Voljin",      class = "HUNTER",  defaultPaid = true  },
+    { fullName = "Grom-SimBot",        shortName = "Grom",        class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Saurfang-SimBot",    shortName = "Saurfang",    class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Rhonin-SimBot",      shortName = "Rhonin",      class = "MAGE",    defaultPaid = true  },
+    { fullName = "Kaelthas-SimBot",    shortName = "Kaelthas",    class = "MAGE",    defaultPaid = true  },
+    { fullName = "Illidan-SimBot",     shortName = "Illidan",     class = "ROGUE",   defaultPaid = true  },
+    { fullName = "Maiev-SimBot",       shortName = "Maiev",       class = "ROGUE",   defaultPaid = true  },
+    { fullName = "Akama-SimBot",       shortName = "Akama",       class = "SHAMAN",  defaultPaid = true  },
+    { fullName = "Anduin-SimBot",      shortName = "Anduin",      class = "PRIEST",  defaultPaid = true  },
+    { fullName = "Velen-SimBot",       shortName = "Velen",       class = "PRIEST",  defaultPaid = true  },
+    { fullName = "Baine-SimBot",       shortName = "Baine",       class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Garrosh-SimBot",     shortName = "Garrosh",     class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Rexxar-SimBot",      shortName = "Rexxar",      class = "HUNTER",  defaultPaid = true  },
+    { fullName = "Chen-SimBot",        shortName = "Chen",        class = "DRUID",   defaultPaid = true  },
+    { fullName = "Brann-SimBot",       shortName = "Brann",       class = "HUNTER",  defaultPaid = true  },
+    { fullName = "Magni-SimBot",       shortName = "Magni",       class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Muradin-SimBot",     shortName = "Muradin",     class = "WARRIOR", defaultPaid = true  },
+    { fullName = "Mekkatorque-SimBot", shortName = "Mekkatorque", class = "MAGE",    defaultPaid = true  },
+    { fullName = "Gallywix-SimBot",    shortName = "Gallywix",    class = "ROGUE",   defaultPaid = true  },
+    { fullName = "Katrana-SimBot",     shortName = "Katrana",     class = "WARLOCK", defaultPaid = true  },
+    { fullName = "Benedictus-SimBot",  shortName = "Benedictus",  class = "PRIEST",  defaultPaid = true  },
+    { fullName = "Mograine-SimBot",    shortName = "Mograine",    class = "PALADIN", defaultPaid = true  },
+    { fullName = "Whitemane-SimBot",   shortName = "Whitemane",   class = "PRIEST",  defaultPaid = true  },
+    { fullName = "VanCleef-SimBot",    shortName = "VanCleef",    class = "ROGUE",   defaultPaid = true  },
+    { fullName = "Turalyon-SimBot",    shortName = "Turalyon",    class = "PALADIN", defaultPaid = true  },
+    { fullName = "Alleria-SimBot",     shortName = "Alleria",     class = "HUNTER",  defaultPaid = true  },
+    { fullName = "Lorthemar-SimBot",   shortName = "Lorthemar",   class = "HUNTER",  defaultPaid = true  },
+    { fullName = "Chromie-SimBot",     shortName = "Chromie",     class = "WARLOCK", defaultPaid = true  },
 }
+
+FG.SIM_BOTS = {}
+local function RebuildActiveSimBots(totalSize)
+    local n = tonumber(totalSize) or FG.simSize or 4
+    if n < 2 then n = 2 end
+    if n > (#FG.SIM_BOT_POOL + 1) then n = #FG.SIM_BOT_POOL + 1 end
+    FG.simSize = n
+    local bots = {}
+    for i = 1, math.min(n - 1, #FG.SIM_BOT_POOL) do
+        bots[i] = FG.SIM_BOT_POOL[i]
+    end
+    FG.SIM_BOTS = bots
+end
+RebuildActiveSimBots(4)
 
 function FG:IsSimBot(name)
     if not name then return false end
     local norm = self:NormalizeName(name)
-    for i = 1, #self.SIM_BOTS do
-        if self.SIM_BOTS[i].fullName == norm then
+    if norm and norm:sub(-7) == "-SimBot" then
+        return true
+    end
+    for i = 1, #self.SIM_BOT_POOL do
+        if self.SIM_BOT_POOL[i].fullName == norm then
             return true
         end
     end
     return false
+end
+
+function FG:SetSimSize(totalPlayers, silent)
+    local n = math.floor(tonumber(totalPlayers) or 4)
+    if n < 2 then n = 2 end
+    if n > (#self.SIM_BOT_POOL + 1) then n = #self.SIM_BOT_POOL + 1 end
+    RebuildActiveSimBots(n)
+    if self.db and self.db.settings then
+        self:SaveSetting("simSize", n)
+    end
+    if self.simMode then
+        if FG.Games and FG.Games.SyncSimLobbyRoster then
+            FG.Games:SyncSimLobbyRoster()
+        end
+        if not silent then
+            FG:Print(string.format("%sSimulator Raid Size:|r %d players (You + %d bots).", FG.COLORS.PURPLE, n, #self.SIM_BOTS))
+        end
+        FG:FireCallback("GROUP_CHANGED")
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function FG:CycleSimSize()
+    local cur = self.simSize or 4
+    local nextSize = self.SIM_SIZE_PRESETS[1]
+    for i = 1, #self.SIM_SIZE_PRESETS do
+        if self.SIM_SIZE_PRESETS[i] == cur then
+            nextSize = self.SIM_SIZE_PRESETS[(i % #self.SIM_SIZE_PRESETS) + 1]
+            break
+        end
+    end
+    self:SetSimSize(nextSize)
 end
 
 local function CreateFreshCharDB()
@@ -331,9 +420,23 @@ function FG:GetCharDB()
     return self.db.chars[key]
 end
 
-function FG:ToggleSimMode(forceState)
+function FG:ToggleSimMode(forceState, optionalSize)
+    if optionalSize then
+        self:SetSimSize(optionalSize, true)
+    elseif self.db and self.db.settings and self.db.settings.simSize then
+        RebuildActiveSimBots(self.db.settings.simSize)
+    end
+
     local nextState = (forceState ~= nil) and (forceState and true or false) or (not self.simMode)
-    if nextState == self.simMode then return end
+    if nextState == self.simMode then
+        if self.simMode and optionalSize then
+            if FG.Games and FG.Games.SyncSimLobbyRoster then FG.Games:SyncSimLobbyRoster() end
+            FG:Print(string.format("%sSimulator Raid Size:|r %d players (You + %d bots).", FG.COLORS.PURPLE, self.simSize, #self.SIM_BOTS))
+            FG:FireCallback("GROUP_CHANGED")
+            FG:FireCallback("STATE_UPDATED")
+        end
+        return
+    end
 
     if nextState then
         -- Never enter Sim Mode on top of an active live hosted table
@@ -343,7 +446,8 @@ function FG:ToggleSimMode(forceState)
         end
         self.simMode = true
         self._simCharDB = CreateFreshCharDB()
-        FG:Print(FG.COLORS.PURPLE .. "Solo Simulator Mode ON!|r Sandboxed Bank & Ledger active (live comms & real DB are isolated). Bots: Jaina, Uther, Sylvanas.")
+        FG:Print(string.format("%sSolo Simulator Mode ON (%d-man)!|r Sandboxed Bank & Ledger active (You + %d bots). Click the violet SIM pill or type %s/gmate sim 10|r / %s20|r / %s40|r to scale raid size!",
+            FG.COLORS.PURPLE, self.simSize, #self.SIM_BOTS, FG.COLORS.BLUE, FG.COLORS.BLUE, FG.COLORS.BLUE))
         if FG.UI_Main then FG.UI_Main:Show() end
     else
         if FG.Games and FG.Games:HasActiveSession() then
@@ -869,11 +973,17 @@ SlashCmdList["GAMBLEMATE"] = function(input)
     elseif cmd == "chat" or cmd == "post" then
         if FG.Games then FG.Games:AnnounceSummary() end
     elseif cmd == "sim" or cmd == "test" or cmd == "solo" then
-        FG:ToggleSimMode()
+        local arg = (input or ""):match("^%s*%S+%s+(%d+)")
+        local sz = arg and tonumber(arg) or nil
+        if sz then
+            FG:ToggleSimMode(true, sz)
+        else
+            FG:ToggleSimMode()
+        end
     else
         FG:Print("Commands:")
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate|r - Toggle main gambling table")
-        FG:Print("  " .. FG.COLORS.BLUE .. "/gmate sim|r - Toggle Solo Simulator Mode (test with 3 bots solo!)")
+        FG:Print("  " .. FG.COLORS.BLUE .. "/gmate sim [4|10|20|40]|r - Solo Simulator (party, 10-, 20-, or 40-man raid!)")
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate stats|r - Toggle Win/Loss & Ledger window")
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate host|r - Open table and claim Host")
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate sync|r - Ping & sync with group members")
