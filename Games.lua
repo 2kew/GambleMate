@@ -162,6 +162,166 @@ Games.RACE_MOUNTS = {
     { id = 8, name = "Deathcharger",    short = "Steed",    displayId = 10718, camScale = 1.04, posZ = -0.06, icon = "Interface\\Icons\\Ability_Mount_Undeadhorse",   color = "|cFFC084FC", rgb = { 0.75, 0.52, 0.99 } },
 }
 
+-- 6 Distinct Racing Lane Silk Colors (shared 1:1 between top Race Track & bottom Players Roster!)
+Games.RACE_LANE_COLORS = {
+    { hex = "|cFFFF5C5C", rgb = { 1.00, 0.36, 0.36 }, name = "Red" },
+    { hex = "|cFF4DA6FF", rgb = { 0.30, 0.65, 1.00 }, name = "Blue" },
+    { hex = "|cFF34D399", rgb = { 0.20, 0.83, 0.60 }, name = "Green" },
+    { hex = "|cFFFFD147", rgb = { 1.00, 0.82, 0.28 }, name = "Gold" },
+    { hex = "|cFFC084FC", rgb = { 0.75, 0.52, 0.99 }, name = "Violet" },
+    { hex = "|cFFFB923C", rgb = { 0.98, 0.57, 0.24 }, name = "Orange" },
+}
+
+function Games:GetRaceLaneColor(laneIdx)
+    local i = ((math.max(1, tonumber(laneIdx) or 1) - 1) % #self.RACE_LANE_COLORS) + 1
+    return self.RACE_LANE_COLORS[i]
+end
+
+-- Per-game active seat limits (0 = unlimited 40-man! Overflow players become Rail / Bet-Behind bettors!)
+Games.MAX_ACTIVE_SEATS = {
+    BLACKJACK = 4, -- 4 felt seats; extras Bet Behind any seat vs House
+    RACE      = 6, -- 6 3D mount lanes; extras bet on any of the 6 mounts (parimutuel Derby pool)
+    DEATHROLL = 8, -- 8 active rollers; extras back a roller in the Rail Side-Pot
+    SLOTS     = 8, -- 8 active spinners; extras Bet Behind any spinner vs House
+    POKER     = 9, -- 9-seat full-ring Hold'em; extras back a seated player in the Rail Side-Pot
+    DICE      = 0, -- Unlimited 40-man Simultaneous Open Roll!
+    BATTLE    = 0, -- Unlimited 40-man 2-side Champion backing!
+}
+
+function Games:GetMaxActiveSeats(gameId)
+    local gid = gameId or (self.state and self.state.game)
+    return self.MAX_ACTIVE_SEATS[gid] or 0
+end
+
+function Games:SupportsRailBetting(gameId)
+    return self:GetMaxActiveSeats(gameId) > 0
+end
+
+function Games:GetSeatPlayers(onlyReady)
+    local out = {}
+    local entry = self:GetRoundEntryCopper()
+    for i = 1, #(self.state and self.state.players or {}) do
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" then
+            if not onlyReady then
+                table.insert(out, p)
+            elseif p.nextVote ~= "CASH" and (p.name == self.state.host or (p.bankCopper or 0) >= entry) then
+                table.insert(out, p)
+            end
+        end
+    end
+    return out
+end
+
+function Games:GetRailPlayers(onlyReady)
+    local out = {}
+    local entry = self:GetRoundEntryCopper()
+    for i = 1, #(self.state and self.state.players or {}) do
+        local p = self.state.players[i]
+        if p.role == "RAIL" then
+            if not onlyReady then
+                table.insert(out, p)
+            elseif p.nextVote ~= "CASH" and (p.name == self.state.host or (p.bankCopper or 0) >= entry) then
+                table.insert(out, p)
+            end
+        end
+    end
+    return out
+end
+
+function Games:GetPlayerSeatIndex(fullName)
+    local norm = FG:NormalizeName(fullName)
+    if not norm then return nil end
+    local sIdx = 0
+    for i = 1, #(self.state and self.state.players or {}) do
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" then
+            sIdx = sIdx + 1
+            if p.name == norm then return sIdx end
+        end
+    end
+    return nil
+end
+
+function Games:GetRailPotCopper()
+    local total = 0
+    for i = 1, #(self.state and self.state.players or {}) do
+        local p = self.state.players[i]
+        if p.role == "RAIL" and p.paidBet then
+            total = total + (p.bet or 0)
+        end
+    end
+    return total
+end
+
+function Games:NormalizeSeatAndRailRoles(promoteToFillMin)
+    if not self.state then return end
+    local maxS = self:GetMaxActiveSeats(self.state.game)
+    if maxS == 0 then
+        for i = 1, #self.state.players do
+            self.state.players[i].role = "SEAT"
+            self.state.players[i].backTarget = ""
+        end
+        return
+    end
+
+    -- Cap active SEATs strictly at maxS (overflow automatically becomes RAIL)
+    local seatList = {}
+    local seatMap = {}
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" then
+            if #seatList < maxS then
+                p.role = "SEAT"
+                p.backTarget = ""
+                table.insert(seatList, p)
+                seatMap[p.name] = p
+            else
+                p.role = "RAIL"
+            end
+        end
+    end
+
+    -- If active seats dropped below game minPlayers (e.g., seated players left/went broke), promote rail players
+    local info = FG.GAME_INFO[self.state.game]
+    local minP = (info and info.minPlayers) or 1
+    if promoteToFillMin and #seatList < minP then
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if p.role == "RAIL" and #seatList < minP then
+                p.role = "SEAT"
+                p.backTarget = ""
+                table.insert(seatList, p)
+                seatMap[p.name] = p
+            end
+        end
+    end
+
+    -- Ensure every RAIL bettor has a valid backTarget pointing to an active SEAT player
+    local defaultTarget = seatList[1] and seatList[1].name or ""
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role == "RAIL" then
+            if not p.backTarget or p.backTarget == "" or not seatMap[p.backTarget] then
+                p.backTarget = defaultTarget
+            end
+        end
+    end
+end
+
+function Games:GetRailBackersCount(seatFullName)
+    local norm = FG:NormalizeName(seatFullName)
+    if not norm or not self.state or not self.state.players then return 0 end
+    local cnt = 0
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role == "RAIL" and p.backTarget == norm then
+            cnt = cnt + 1
+        end
+    end
+    return cnt
+end
+
 Games.FUNNY_MOUNT_NAMES = {
     "Sir Neighs-a-Lot", "Glue Factory", "Leeroy Hooves", "Hoof Hearted",
     "Biscuit Rocket", "Chonky Kodo", "Mrgl Express", "Captain Clop",
@@ -865,6 +1025,10 @@ function Games:Init()
         if self:IsHost() then self:HandleSetMount(sender, payload) end
     end)
 
+    FG.Comm:RegisterHandler("RAIL", function(sender, payload)
+        if self:IsHost() then self:HandleRailMessage(sender, payload) end
+    end)
+
     FG.Comm:RegisterHandler("VOTE", function(sender, payload)
         if self:IsHost() then self:HandleNextRoundVote(sender, payload) end
     end)
@@ -1035,8 +1199,12 @@ function Games:GetCurrentTurnPlayer()
 end
 
 function Games:IsMyTurn()
+    if self.state and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.DICE then
+        local me = self:GetMyPlayerEntry()
+        return me ~= nil and me.status == "PLAYING" and me.roll == nil
+    end
     local p = self:GetCurrentTurnPlayer()
-    return p ~= nil and FG:IsMe(p.name)
+    return p ~= nil and p.role ~= "RAIL" and FG:IsMe(p.name)
 end
 
 ---------------------------------------------------------------------
@@ -1243,6 +1411,8 @@ function Games:ClaimHost(gameId, betCopper)
                     p.side = prevPlayers[i].side or 1
                     p.mountId = prevPlayers[i].mountId or p.mountId
                     p.mountName = prevPlayers[i].mountName or p.mountName
+                    p.role = prevPlayers[i].role or p.role
+                    p.backTarget = prevPlayers[i].backTarget or p.backTarget
                 end
             end
         end
@@ -1499,6 +1669,12 @@ function Games:AddPlayerInternal(fullName)
         defMountName = self:GetRaceMount(defMountId).name
     end
 
+    -- Auto-assign SEAT up to game cap; overflow players seamlessly join as RAIL / Bet-Behind bettors!
+    local maxS = self:GetMaxActiveSeats(self.state.game)
+    local curSeats = self:GetSeatPlayers(false)
+    local role = (maxS > 0 and #curSeats >= maxS) and "RAIL" or "SEAT"
+    local backTarget = (role == "RAIL" and curSeats[1]) and curSeats[1].name or ""
+
     local entryRow = {
         name = norm,
         bet = entry,
@@ -1518,6 +1694,8 @@ function Games:AddPlayerInternal(fullName)
         side = defaultSide,
         mountId = defMountId,
         mountName = defMountName,
+        role = role,
+        backTarget = backTarget,
         eliminated = false,
         doubled = false,
         nextVote = "", -- "" | "CONT" | "CASH"
@@ -1525,18 +1703,18 @@ function Games:AddPlayerInternal(fullName)
         acted = false,
     }
     table.insert(self.state.players, entryRow)
+    self:NormalizeSeatAndRailRoles(false)
     self:RecalcPot()
     return entryRow
 end
 
 function Games:RecalcPot()
     local pot = 0
+    local separateRail = (self.state.game == FG.GAMES.POKER or self.state.game == FG.GAMES.DEATHROLL)
     for i = 1, #(self.state.players or {}) do
         local p = self.state.players[i]
-        if self.state.phase == FG.PHASE.LOBBY then
-            if p.paidBet then pot = pot + (p.bet or 0) end
-        else
-            if p.paidBet then pot = pot + (p.bet or 0) end
+        if p.paidBet and (not separateRail or p.role ~= "RAIL") then
+            pot = pot + (p.bet or 0)
         end
     end
     self.state.potCopper = pot
@@ -1683,15 +1861,13 @@ function Games:CanStartOrContinue(isContinue)
     local info = FG.GAME_INFO[self.state.game]
     local minP = (info and info.minPlayers) or 1
     local ready = self:GetReadyPlayers()
+    local readySeats = self:GetSeatPlayers(true)
     local entry = self:GetRoundEntryCopper()
     if #ready < minP then
         return false, string.format("Need %d player(s) with %s+ in Table Bank (%d/%d ready).", minP, FG:FormatMoneyPlain(entry), #ready, minP), #ready, minP
     end
-    if self.state.game == FG.GAMES.POKER then
-        local maxSeats = self:GetPokerMaxSeats()
-        if #ready > maxSeats then
-            return false, string.format("1-deck Poker supports max %d seated players at %d-card swap.", maxSeats, self.state.pokerMaxDiscard or 3), #ready, minP
-        end
+    if self:SupportsRailBetting(self.state.game) and #readySeats < minP then
+        return false, string.format("Need %d funded seated player(s) (%d/%d seated).", minP, #readySeats, minP), #readySeats, minP
     end
     if self.state.game == FG.GAMES.BATTLE then
         local c1, c2 = 0, 0
@@ -1798,6 +1974,119 @@ function Games:HandleSetMount(sender, payload)
     FG:FireCallback("STATE_UPDATED")
 end
 
+function Games:RequestSetRailTarget(targetName)
+    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:SupportsRailBetting(self.state.game) then return end
+    local payload = "TARGET|" .. FG:EscapeField(FG:NormalizeName(targetName) or "")
+    if self:IsHost() then
+        self:HandleRailMessage(FG:GetMyFullName(), payload)
+    else
+        FG.Comm:Send("RAIL", payload)
+    end
+end
+
+function Games:RequestToggleRole(wantRail)
+    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:SupportsRailBetting(self.state.game) then return end
+    local payload = wantRail and "TO_RAIL" or "TO_SEAT"
+    if self:IsHost() then
+        self:HandleRailMessage(FG:GetMyFullName(), payload)
+    else
+        FG.Comm:Send("RAIL", payload)
+    end
+end
+
+function Games:HandleRailMessage(sender, payload)
+    if not self:IsHost() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:SupportsRailBetting(self.state.game) then return end
+    local p = self:GetPlayerEntry(sender)
+    if not p then return end
+
+    local parts = FG:Split(tostring(payload or ""), "|")
+    local cmd = parts[1]
+    if cmd == "TO_RAIL" then
+        local seats = self:GetSeatPlayers(false)
+        if #seats <= 1 then return end -- Keep at least 1 active seat!
+        p.role = "RAIL"
+        self:NormalizeSeatAndRailRoles(false)
+    elseif cmd == "TO_SEAT" then
+        local maxS = self:GetMaxActiveSeats(self.state.game)
+        local seats = self:GetSeatPlayers(false)
+        if #seats < maxS then
+            p.role = "SEAT"
+            p.backTarget = ""
+            self:NormalizeSeatAndRailRoles(false)
+        else
+            FG:Print(FG.COLORS.ORANGE .. "All " .. maxS .. " active seats are full — " .. FG:ShortName(p.name) .. " stays on Rail Betting.|r")
+        end
+    elseif cmd == "TARGET" then
+        local tgtName = FG:UnescapeField(parts[2] or "")
+        local tgt = self:GetPlayerEntry(tgtName)
+        if tgt and tgt.role ~= "RAIL" then
+            p.role = "RAIL"
+            p.backTarget = tgt.name
+        end
+    else
+        return
+    end
+    self:RecalcPot()
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+-- Settles the separate PvP Rail Side-Pot for Hold'em & Deathroll (winnerSet = { [fullName] = true })
+function Games:SettlePvpRailSidePot(winnerSet)
+    local railBettors = {}
+    local railPot = 0
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role == "RAIL" then
+            table.insert(railBettors, p)
+            railPot = railPot + (p.bet or 0)
+        end
+    end
+    if #railBettors == 0 then return "" end
+
+    local railWinners = {}
+    for i = 1, #railBettors do
+        local rp = railBettors[i]
+        if rp.backTarget and winnerSet[rp.backTarget] then
+            table.insert(railWinners, rp)
+        end
+    end
+
+    if #railWinners == 0 then
+        -- Nobody on the rail picked a winner -> refund all rail bettors cleanly!
+        for i = 1, #railBettors do
+            local rp = railBettors[i]
+            rp.net = 0
+            rp.status = "DONE"
+            rp.resultText = "Rail Push (Refunded)"
+        end
+        return " | Rail pot refunded (no winning picks)"
+    end
+
+    local _, share, rem, rake = self:ComputePvpDistribution(railPot, #railWinners)
+    self.state.rakeCopper = (self.state.rakeCopper or 0) + rake
+    local firstGiven = false
+    for i = 1, #railBettors do
+        local rp = railBettors[i]
+        local tgtShort = FG:ShortName(rp.backTarget or "?")
+        if rp.backTarget and winnerSet[rp.backTarget] then
+            local extra = (not firstGiven) and rem or 0
+            firstGiven = true
+            rp.net = (share + extra) - rp.bet
+            rp.status = "DONE"
+            rp.resultText = "RAIL WIN! (" .. tgtShort .. ")"
+        else
+            rp.net = -rp.bet
+            rp.status = "OUT"
+            rp.resultText = "Rail loss (" .. tgtShort .. ")"
+        end
+    end
+    return string.format(" | Rail: %d backer(s) split %s", #railWinners, FG:FormatMoneyPlain(railPot - rake))
+end
+
 function Games:HandlePlayerJoin(sender)
     if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
     local norm = FG:NormalizeName(sender)
@@ -1819,6 +2108,7 @@ function Games:HandlePlayerLeave(sender)
     local _, idx = self:GetPlayerEntry(norm)
     if idx then
         table.remove(self.state.players, idx)
+        self:NormalizeSeatAndRailRoles(false)
         -- Player's Table Bank stack stays 100% intact for Cash Out!
         local bal = FG.Ledger and FG.Ledger:GetBankBalance(norm) or 0
         if bal > 0 then
@@ -1962,6 +2252,7 @@ function Games:LaunchPlayingRound(isContinue)
 
     self.state.players = active
     self.state.spectators = specs
+    self:NormalizeSeatAndRailRoles(true)
     self.state.phase = FG.PHASE.PLAYING
     self._betChangedNotice = nil
     self.state.finishBanner = ""
@@ -2056,15 +2347,22 @@ function Games:StartBlackjack()
 
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        p.cards = { self:DrawCard(), self:DrawCard() }
-        p.doubled = false
-        local total, _, isBJ = self:ScoreBlackjackHand(p.cards)
-        if isBJ then
-            p.status = "BLACKJACK"
-            p.resultText = "BLACKJACK!"
+        if p.role == "RAIL" then
+            p.cards = {}
+            p.doubled = false
+            p.status = "RAIL"
+            p.resultText = "Bet behind " .. FG:ShortName(p.backTarget or "?")
         else
-            p.status = "WAITING"
-            p.resultText = tostring(total)
+            p.cards = { self:DrawCard(), self:DrawCard() }
+            p.doubled = false
+            local total, _, isBJ = self:ScoreBlackjackHand(p.cards)
+            if isBJ then
+                p.status = "BLACKJACK"
+                p.resultText = "BLACKJACK!"
+            else
+                p.status = "WAITING"
+                p.resultText = tostring(total)
+            end
         end
     end
 
@@ -2138,40 +2436,74 @@ end
 function Games:SettleBlackjackHands()
     local rules = self:GetBlackjackRules()
     local dTotal, _, dBJ = self:ScoreBlackjackHand(self.state.dealer.cards)
+    local seatMultByName = {}
+    local seatOutcomeByName = {}
 
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        local pTotal, _, pBJ = self:ScoreBlackjackHand(p.cards)
-
-        if pTotal > 21 then
-            p.net = -p.bet
-            p.resultText = "BUST (" .. pTotal .. ")"
-        elseif pBJ and not dBJ then
-            p.net = math.floor(p.bet * (rules.bjProfitMult or 1.0))
-            p.resultText = string.format("BLACKJACK %.1fx!", 1 + (rules.bjProfitMult or 1.0))
-        elseif dBJ and not pBJ then
-            p.net = -p.bet
-            p.resultText = "LOSE (Dealer BJ)"
-        elseif pBJ and dBJ then
-            p.net = 0
-            p.resultText = "PUSH (Both BJ)"
-        elseif dTotal > 21 then
-            p.net = p.bet
-            p.resultText = "WIN (Dealer Bust " .. dTotal .. ")"
-        elseif pTotal > dTotal then
-            p.net = p.bet
-            p.resultText = "WIN (" .. pTotal .. " beat " .. dTotal .. ")"
-        elseif pTotal == dTotal then
-            if rules.dealerWinsLowTies and pTotal <= 19 then
+        if p.role ~= "RAIL" then
+            local pTotal, _, pBJ = self:ScoreBlackjackHand(p.cards)
+            local pMult, oTag
+            if pTotal > 21 then
                 p.net = -p.bet
-                p.resultText = "HOUSE TIE (" .. pTotal .. ")"
-            else
+                p.resultText = "BUST (" .. pTotal .. ")"
+                pMult, oTag = -1, "BUST"
+            elseif pBJ and not dBJ then
+                pMult = rules.bjProfitMult or 1.0
+                p.net = math.floor(p.bet * pMult)
+                p.resultText = string.format("BLACKJACK %.1fx!", 1 + pMult)
+                oTag = "BLACKJACK!"
+            elseif dBJ and not pBJ then
+                p.net = -p.bet
+                p.resultText = "LOSE (Dealer BJ)"
+                pMult, oTag = -1, "LOSE"
+            elseif pBJ and dBJ then
                 p.net = 0
-                p.resultText = "PUSH (Tied " .. pTotal .. ")"
+                p.resultText = "PUSH (Both BJ)"
+                pMult, oTag = 0, "PUSH"
+            elseif dTotal > 21 then
+                p.net = p.bet
+                p.resultText = "WIN (Dealer Bust " .. dTotal .. ")"
+                pMult, oTag = 1, "WIN"
+            elseif pTotal > dTotal then
+                p.net = p.bet
+                p.resultText = "WIN (" .. pTotal .. " beat " .. dTotal .. ")"
+                pMult, oTag = 1, "WIN"
+            elseif pTotal == dTotal then
+                if rules.dealerWinsLowTies and pTotal <= 19 then
+                    p.net = -p.bet
+                    p.resultText = "HOUSE TIE (" .. pTotal .. ")"
+                    pMult, oTag = -1, "HOUSE TIE"
+                else
+                    p.net = 0
+                    p.resultText = "PUSH (Tied " .. pTotal .. ")"
+                    pMult, oTag = 0, "PUSH"
+                end
+            else
+                p.net = -p.bet
+                p.resultText = "LOSE (" .. dTotal .. " beat " .. pTotal .. ")"
+                pMult, oTag = -1, "LOSE"
             end
-        else
-            p.net = -p.bet
-            p.resultText = "LOSE (" .. dTotal .. " beat " .. pTotal .. ")"
+            seatMultByName[p.name] = pMult
+            seatOutcomeByName[p.name] = oTag
+        end
+    end
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role == "RAIL" then
+            local mult = seatMultByName[p.backTarget]
+            local oTag = seatOutcomeByName[p.backTarget] or "PUSH"
+            local tShort = FG:ShortName(p.backTarget or "?")
+            if mult == nil then
+                p.net = 0
+                p.status = "DONE"
+                p.resultText = "Bet Behind Push"
+            else
+                p.net = math.floor(p.bet * mult)
+                p.status = (mult >= 0) and "DONE" or "OUT"
+                p.resultText = "Behind " .. tShort .. ": " .. oTag
+            end
         end
     end
 
@@ -2216,9 +2548,6 @@ function Games:OnSystemChatRoll(msg)
     if self.state.game ~= FG.GAMES.DICE and self.state.game ~= FG.GAMES.DEATHROLL then return end
     if issecretvalue and issecretvalue(msg) then return end
 
-    local cur = self:GetCurrentTurnPlayer()
-    if not cur then return end
-
     -- Strip WoW color codes (hex & named |cn), player hyperlinks, textures, atlases, & whitespace
     local clean = tostring(msg or "")
     clean = clean:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -2248,71 +2577,84 @@ function Games:OnSystemChatRoll(msg)
     local maxVal  = tonumber((maxStr:gsub(",", "")))
     if not rollVal or not minVal or not maxVal then return end
 
-    -- Case-insensitive match against active turn player, including WoW Forever surnames/titles (e.g. "Tar Dead" -> "Tar")!
     local rNorm  = (FG:NormalizeName(roller) or ""):lower()
-    local cNorm  = (cur.name or ""):lower()
     local rShort = (FG:ShortName(roller) or ""):lower()
-    local cShort = (FG:ShortName(cur.name) or ""):lower()
     local rFirst = (roller:match("^([^%s%-]+)") or ""):lower()
     local rLast  = (roller:match("([^%s%-]+)$") or ""):lower()
 
-    local matched = (rNorm ~= "" and rNorm == cNorm)
-        or (rShort ~= "" and rShort == cShort)
-        or (rFirst ~= "" and rFirst == cShort)
-        or (rLast ~= "" and rLast == cShort)
-    if not matched then
-        return
+    local function MatchesPlayer(targetPlayer)
+        if not targetPlayer then return false end
+        local cNorm  = (targetPlayer.name or ""):lower()
+        local cShort = (FG:ShortName(targetPlayer.name) or ""):lower()
+        return (rNorm ~= "" and rNorm == cNorm)
+            or (rShort ~= "" and rShort == cShort)
+            or (rFirst ~= "" and rFirst == cShort)
+            or (rLast ~= "" and rLast == cShort)
     end
 
     local expectedMax = (self.state.game == FG.GAMES.DEATHROLL) and math.max(1, self.state.deathrollMax or 1000) or 1000
-    if minVal ~= 1 or maxVal ~= expectedMax then
-        FG:Print(FG.COLORS.ORANGE .. "Ignored roll (" .. minVal .. "-" .. maxVal .. ") — need /roll 1-" .. expectedMax .. "!|r")
-        return
-    end
 
-    local idx = self.state.turnIndex
     if self.state.game == FG.GAMES.DICE then
-        self:ApplyDiceRoll(cur, idx, rollVal)
+        -- 40-Man Simultaneous Open High Roll: match ANY unrolled active player!
+        local matchedP, matchedIdx
+        for i = 1, #self.state.players do
+            local cand = self.state.players[i]
+            if cand.status == "PLAYING" and cand.roll == nil and MatchesPlayer(cand) then
+                matchedP, matchedIdx = cand, i
+                break
+            end
+        end
+        if not matchedP then return end
+        if minVal ~= 1 or maxVal ~= 1000 then
+            FG:Print(FG.COLORS.ORANGE .. "Ignored roll (" .. minVal .. "-" .. maxVal .. ") — need /roll 1-1000!|r")
+            return
+        end
+        self:ApplyDiceRoll(matchedP, matchedIdx, rollVal)
     elseif self.state.game == FG.GAMES.DEATHROLL then
-        self:ApplyDeathrollRoll(cur, idx, rollVal)
+        local cur = self:GetCurrentTurnPlayer()
+        if not cur or cur.role == "RAIL" or not MatchesPlayer(cur) then return end
+        if minVal ~= 1 or maxVal ~= expectedMax then
+            FG:Print(FG.COLORS.ORANGE .. "Ignored roll (" .. minVal .. "-" .. maxVal .. ") — need /roll 1-" .. expectedMax .. "!|r")
+            return
+        end
+        self:ApplyDeathrollRoll(cur, self.state.turnIndex, rollVal)
     end
 end
 
 function Games:StartDice()
-    self.state.turnIndex = (#self.state.players > 0) and 1 or 0
+    -- Simultaneous Open Roll: up to 40 raid members roll /roll 1-1000 at the same time!
+    self.state.turnIndex = 0
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         p.roll = nil
-        p.status = (i == 1) and "PLAYING" or "WAITING"
-        p.resultText = (i == 1) and "Your Turn (/roll 1000)!" or "Waiting..."
+        p.status = "PLAYING"
+        p.resultText = "Roll 1-1000!"
     end
 end
 
 function Games:ApplyDiceRoll(p, idx, rollVal)
-    if self.state.turnIndex ~= idx or p.roll ~= nil then return end
+    if not p or p.roll ~= nil then return end
     p.roll = rollVal
     p.status = "ROLLED"
     p.resultText = "Rolled " .. p.roll
-    self.state.turnIndex = 0
     FG:FireCallback("DICE_ROLLED", p.name, p.roll, 1000)
 
-    local sid = self.state.sessionId
-    local nextIdx = idx + 1
-    FG:After(1.25, function()
-        if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
-        if nextIdx <= #self.state.players then
-            self.state.turnIndex = nextIdx
-            self.state.players[nextIdx].status = "PLAYING"
-            self.state.players[nextIdx].resultText = "Your Turn (/roll 1000)!"
-            self:BroadcastState()
-            FG:FireCallback("STATE_UPDATED")
-            if FG.simMode then self:ScheduleSimBotTurn() end
-        else
+    local remaining = 0
+    for i = 1, #self.state.players do
+        if self.state.players[i].roll == nil then remaining = remaining + 1 end
+    end
+
+    if remaining == 0 then
+        local sid = self.state.sessionId
+        FG:After(1.10, function()
+            if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
             self:CheckDiceComplete()
             self:BroadcastState()
             FG:FireCallback("STATE_UPDATED")
-        end
-    end)
+        end)
+    elseif FG.simMode then
+        self:ScheduleSimBotTurn()
+    end
 
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
@@ -2365,7 +2707,8 @@ function Games:FindNextAliveDeathrollIndex(fromIdx)
     if n == 0 then return 0 end
     for step = 1, n do
         local cand = ((fromIdx + step - 1) % n) + 1
-        if self.state.players[cand].status ~= "OUT" then return cand end
+        local p = self.state.players[cand]
+        if p.role ~= "RAIL" and p.status ~= "OUT" then return cand end
     end
     return 0
 end
@@ -2375,18 +2718,26 @@ function Games:StartDeathroll()
     self.state.deathrollMax = startMax
     self.state.deathrollLast = nil
 
-    -- Rotate opening seat each consecutive round so it's fair!
-    local n = #self.state.players
-    local opener = ((self.state.deathrollOpener or 0) % math.max(1, n)) + 1
-    self.state.deathrollOpener = opener
-    self.state.turnIndex = (n > 0) and opener or 0
+    local seatIndices = {}
+    for i = 1, #self.state.players do
+        if self.state.players[i].role ~= "RAIL" then table.insert(seatIndices, i) end
+    end
+    local openerPos = ((self.state.deathrollOpener or 0) % math.max(1, #seatIndices)) + 1
+    self.state.deathrollOpener = openerPos
+    local opener = seatIndices[openerPos] or 0
+    self.state.turnIndex = opener
 
-    for i = 1, n do
+    for i = 1, #self.state.players do
         local p = self.state.players[i]
         p.roll = nil
         p.eliminated = false
-        p.status = (i == opener) and "PLAYING" or "WAITING"
-        p.resultText = (i == opener) and ("/roll 1-" .. startMax) or "Alive"
+        if p.role == "RAIL" then
+            p.status = "RAIL"
+            p.resultText = "Backing " .. FG:ShortName(p.backTarget or "?")
+        else
+            p.status = (i == opener) and "PLAYING" or "WAITING"
+            p.resultText = (i == opener) and ("/roll 1-" .. startMax) or "Alive"
+        end
     end
 end
 
@@ -2431,9 +2782,12 @@ function Games:EliminateDeathrollPlayer(loserPlayer, loserIdx)
     loserPlayer.resultText = "ELIMINATED (Rolled 1)"
 
     local survivors = {}
+    local winnerSet = {}
     for i = 1, #self.state.players do
-        if self.state.players[i].status ~= "OUT" then
-            table.insert(survivors, self.state.players[i])
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" and p.status ~= "OUT" then
+            table.insert(survivors, p)
+            winnerSet[p.name] = true
         end
     end
 
@@ -2446,25 +2800,28 @@ function Games:EliminateDeathrollPlayer(loserPlayer, loserIdx)
 
         for i = 1, #self.state.players do
             local p = self.state.players[i]
-            if p.status ~= "OUT" then
-                local extra = (not firstGiven) and rem or 0
-                firstGiven = true
-                p.net = (share + extra) - p.bet
-                p.status = "DONE"
-                p.resultText = (#survivors == 1) and "LAST MAN STANDING!" or "SURVIVED (SPLIT)!"
-                table.insert(survNames, FG:ShortName(p.name))
-            else
-                p.net = -p.bet
+            if p.role ~= "RAIL" then
+                if p.status ~= "OUT" then
+                    local extra = (not firstGiven) and rem or 0
+                    firstGiven = true
+                    p.net = (share + extra) - p.bet
+                    p.status = "DONE"
+                    p.resultText = (#survivors == 1) and "LAST MAN STANDING!" or "SURVIVED (SPLIT)!"
+                    table.insert(survNames, FG:ShortName(p.name))
+                else
+                    p.net = -p.bet
+                end
             end
         end
+        local railNote = self:SettlePvpRailSidePot(winnerSet)
         self.state.deathrollMax = 1
         self.state.turnIndex = 0
         local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
         local headline
         if #survivors > 1 then
-            headline = string.format("%s rolled 1 (Sudden Death)! %s split %s%s!", FG:ShortName(loserPlayer.name), table.concat(survNames, " & "), FG:FormatMoneyPlain(pot - rake), rakeNote)
+            headline = string.format("%s rolled 1 (Sudden Death)! %s split %s%s!%s", FG:ShortName(loserPlayer.name), table.concat(survNames, " & "), FG:FormatMoneyPlain(pot - rake), rakeNote, railNote)
         else
-            headline = string.format("%s is LAST MAN STANDING and wins %s%s!", survNames[1] or "?", FG:FormatMoneyPlain(pot - rake), rakeNote)
+            headline = string.format("%s is LAST MAN STANDING and wins %s%s!%s", survNames[1] or "?", FG:FormatMoneyPlain(pot - rake), rakeNote, railNote)
         end
         self:FinalizeRound(headline)
     else
@@ -2474,7 +2831,7 @@ function Games:EliminateDeathrollPlayer(loserPlayer, loserIdx)
         self.state.turnIndex = nextIdx
         for i = 1, #self.state.players do
             local p = self.state.players[i]
-            if p.status ~= "OUT" then
+            if p.role ~= "RAIL" and p.status ~= "OUT" then
                 p.status = (i == nextIdx) and "PLAYING" or "WAITING"
                 p.resultText = (i == nextIdx) and ("/roll 1-" .. resetMax) or ("Alive (" .. #survivors .. " left)")
             end
@@ -2487,28 +2844,59 @@ end
 -- Game 4: Azeroth Slot Machine
 ---------------------------------------------------------------------
 function Games:StartSlots()
-    self.state.turnIndex = (#self.state.players > 0) and 1 or 0
+    local firstSeat = 0
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         p.reels = {}
         p.mult = 0
-        p.status = (i == 1) and "PLAYING" or "WAITING"
-        p.resultText = (i == 1) and "Your Turn!" or "Waiting..."
+        if p.role == "RAIL" then
+            p.status = "RAIL"
+            p.resultText = "Bet behind " .. FG:ShortName(p.backTarget or "?")
+        else
+            if firstSeat == 0 then
+                firstSeat = i
+                p.status = "PLAYING"
+                p.resultText = "Your Turn!"
+            else
+                p.status = "WAITING"
+                p.resultText = "Waiting..."
+            end
+        end
     end
+    self.state.turnIndex = firstSeat
 end
 
 function Games:CheckSlotsComplete()
     for i = 1, #self.state.players do
-        if self.state.players[i].status ~= "DONE" then return end
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" and p.status ~= "DONE" then return end
     end
 
+    local multBySeat = {}
+    local labelBySeat = {}
     local winNotes = {}
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        local totalReturn = math.floor(p.bet * (p.mult or 0))
-        p.net = totalReturn - p.bet
-        if (p.mult or 0) > 0 then
-            table.insert(winNotes, string.format("%s (%s -> %s)", FG:ShortName(p.name), p.resultText, FG:FormatMoneyPlain(totalReturn)))
+        if p.role ~= "RAIL" then
+            local totalReturn = math.floor(p.bet * (p.mult or 0))
+            p.net = totalReturn - p.bet
+            multBySeat[p.name] = p.mult or 0
+            labelBySeat[p.name] = p.resultText or ""
+            if (p.mult or 0) > 0 then
+                table.insert(winNotes, string.format("%s (%s -> %s)", FG:ShortName(p.name), p.resultText, FG:FormatMoneyPlain(totalReturn)))
+            end
+        end
+    end
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role == "RAIL" then
+            local m = multBySeat[p.backTarget] or 0
+            local tShort = FG:ShortName(p.backTarget or "?")
+            p.mult = m
+            local totalReturn = math.floor(p.bet * m)
+            p.net = totalReturn - p.bet
+            p.status = (m > 0) and "DONE" or "OUT"
+            p.resultText = "Behind " .. tShort .. ": " .. ((m > 0) and (labelBySeat[p.backTarget] or (m .. "x")) or "No match")
         end
     end
 
@@ -2614,19 +3002,29 @@ end
 -- Game 7: Mount Derby (Equal-Odds Synchronized 3D Mount Racing!)
 ---------------------------------------------------------------------
 function Games:StartRace()
-    local n = #self.state.players
+    local seats = self:GetSeatPlayers(false)
+    local n = #seats
     if n < 1 then return end
 
     local pos = {}
     local racers = {}
     for i = 1, n do
-        local p = self.state.players[i]
+        local p = seats[i]
         p.mountId = math.max(1, math.min(#self.RACE_MOUNTS, tonumber(p.mountId) or (((i - 1) % #self.RACE_MOUNTS) + 1)))
         p.mountName = self:SanitizeMountName(p.mountName, p.mountId)
         p.status = "PLAYING"
         p.resultText = "Racing " .. p.mountName
         pos[i] = 0
         racers[i] = { path = {}, events = {} }
+    end
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role == "RAIL" then
+            local tgt = self:GetPlayerEntry(p.backTarget)
+            local mName = (tgt and tgt.mountName and tgt.mountName ~= "") and tgt.mountName or FG:ShortName(p.backTarget or "?")
+            p.status = "RAIL"
+            p.resultText = "Backing " .. mName
+        end
     end
 
     -- Completely symmetric, fair equal-odds race with exciting surges, stumbles, & photo finishes!
@@ -2702,51 +3100,79 @@ end
 function Games:FinishRace()
     local rc = self.state.race
     if not rc then return end
+    local seats = self:GetSeatPlayers(false)
     local wIdx = rc.winnerIdx or 1
-    local winP = self.state.players[wIdx]
+    local winP = seats[wIdx] or seats[1]
     if not winP then return end
 
+    local winners = {}
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.name == winP.name or (p.role == "RAIL" and p.backTarget == winP.name) then
+            table.insert(winners, p)
+        end
+    end
+
     local pot = self.state.potCopper
-    local _, share, rem, rake = self:ComputePvpDistribution(pot, 1)
+    local _, share, rem, rake = self:ComputePvpDistribution(pot, #winners)
     self.state.rakeCopper = rake
 
-    -- Rank placements by final tick progress
     local order = {}
-    for i = 1, #self.state.players do
+    for i = 1, #seats do
         local r = rc.racers and rc.racers[i]
         local fin = (r and r.path and r.path[#r.path]) or 0
         if i == wIdx then fin = 101 end
-        table.insert(order, { idx = i, score = fin })
+        table.insert(order, { name = seats[i].name, score = fin })
     end
     table.sort(order, function(a, b) return a.score > b.score end)
-    local placeByIdx = {}
+    local placeByName = {}
     for rank, entry in ipairs(order) do
-        placeByIdx[entry.idx] = rank
+        placeByName[entry.name] = rank
     end
 
     local function Ord(k)
         if k == 1 then return "1st" elseif k == 2 then return "2nd" elseif k == 3 then return "3rd" else return k .. "th" end
     end
 
+    local winMountName = winP.mountName or self:GetRaceMount(winP.mountId).name
+    local firstGiven = false
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        local pl = placeByIdx[i] or i
-        local mName = p.mountName or self:GetRaceMount(p.mountId).name
-        if i == wIdx then
-            p.net = (share + rem) - p.bet
-            p.status = "DONE"
-            p.resultText = "1st! " .. mName
+        if p.role == "RAIL" then
+            if p.backTarget == winP.name then
+                local extra = (not firstGiven) and rem or 0
+                firstGiven = true
+                p.net = (share + extra) - p.bet
+                p.status = "DONE"
+                p.resultText = "WON! Backed " .. winMountName
+            else
+                local tgt = self:GetPlayerEntry(p.backTarget)
+                local tmName = (tgt and tgt.mountName and tgt.mountName ~= "") and tgt.mountName or FG:ShortName(p.backTarget or "?")
+                p.net = -p.bet
+                p.status = "OUT"
+                p.resultText = "Backed " .. tmName
+            end
         else
-            p.net = -p.bet
-            p.status = "OUT"
-            p.resultText = Ord(pl) .. " (" .. mName .. ")"
+            local pl = placeByName[p.name] or i
+            local mName = p.mountName or self:GetRaceMount(p.mountId).name
+            if p.name == winP.name then
+                local extra = (not firstGiven) and rem or 0
+                firstGiven = true
+                p.net = (share + extra) - p.bet
+                p.status = "DONE"
+                p.resultText = "1st! " .. mName
+            else
+                p.net = -p.bet
+                p.status = "OUT"
+                p.resultText = Ord(pl) .. " (" .. mName .. ")"
+            end
         end
     end
 
-    local winMountName = winP.mountName or self:GetRaceMount(winP.mountId).name
+    local backerNote = (#winners > 1) and (" (" .. #winners .. " backers split)") or ""
     local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
-    self:FinalizeRound(string.format("\"%s\" (%s) wins the Mount Derby for %s%s!",
-        winMountName, FG:ShortName(winP.name), FG:FormatMoneyPlain(pot - rake), rakeNote))
+    self:FinalizeRound(string.format("\"%s\" (%s) wins the Mount Derby for %s%s%s!",
+        winMountName, FG:ShortName(winP.name), FG:FormatMoneyPlain(pot - rake), backerNote, rakeNote))
 end
 
 ---------------------------------------------------------------------
@@ -2811,29 +3237,42 @@ function Games:StartPoker()
     self._pokerDiscards = {}
     local unit = self:GetPokerUnitCopper()
     self.state.poker = {
-        street = "PREFLOP", -- PREFLOP -> FLOP -> TURN -> RIVER -> SHOWDOWN
+        street = "PREFLOP",
         board = {},
         currentBet = 0,
         streetRaises = 0,
         betStep = unit,
     }
-    self.state.turnIndex = (#self.state.players > 0) and 1 or 0
-
+    local firstSeat = 0
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        p.cards = { self:DrawPokerCard(), self:DrawPokerCard() }
         p.streetBet = 0
         p.acted = false
-        p.status = (i == 1) and "PLAYING" or "WAITING"
-        p.resultText = (i == 1) and "Pre-Flop Action" or "Waiting..."
+        if p.role == "RAIL" then
+            p.cards = {}
+            p.status = "RAIL"
+            p.resultText = "Rail: " .. FG:ShortName(p.backTarget or "?")
+        else
+            p.cards = { self:DrawPokerCard(), self:DrawPokerCard() }
+            if firstSeat == 0 then
+                firstSeat = i
+                p.status = "PLAYING"
+                p.resultText = "Pre-Flop Action"
+            else
+                p.status = "WAITING"
+                p.resultText = "Waiting..."
+            end
+        end
     end
+    self.state.turnIndex = firstSeat
 end
 
 function Games:GetActivePokerPlayers()
     local list = {}
     for i = 1, #(self.state.players or {}) do
-        if self.state.players[i].status ~= "FOLD" then
-            table.insert(list, { p = self.state.players[i], idx = i })
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" and p.status ~= "FOLD" then
+            table.insert(list, { p = p, idx = i })
         end
     end
     return list
@@ -2841,7 +3280,6 @@ end
 
 function Games:AdvancePokerTurn(fromIdx)
     local active = self:GetActivePokerPlayers()
-    -- Everyone else folded -> last player standing takes the pot immediately!
     if #active <= 1 then
         self.state.turnIndex = 0
         self:SettlePokerHands(true)
@@ -2852,14 +3290,13 @@ function Games:AdvancePokerTurn(fromIdx)
     for step = 1, n do
         local candIdx = ((fromIdx + step - 1) % n) + 1
         local cp = self.state.players[candIdx]
-        if cp.status ~= "FOLD" and not cp.acted then
+        if cp.role ~= "RAIL" and cp.status ~= "FOLD" and not cp.acted then
             self.state.turnIndex = candIdx
             cp.status = "PLAYING"
             return
         end
     end
 
-    -- Everyone non-folded has acted on this street -> deal next street!
     self:AdvancePokerStreet()
 end
 
@@ -2894,7 +3331,7 @@ function Games:AdvancePokerStreet()
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         p.streetBet = 0
-        if p.status ~= "FOLD" then
+        if p.role ~= "RAIL" and p.status ~= "FOLD" then
             p.acted = false
             if firstActiveIdx == 0 then
                 firstActiveIdx = i
@@ -2917,20 +3354,25 @@ function Games:SettlePokerHands(wonByFold)
         local winner = active[1] and active[1].p
         local _, share, rem, rake = self:ComputePvpDistribution(pot, winner and 1 or 0)
         self.state.rakeCopper = rake
+        local winSet = {}
+        if winner then winSet[winner.name] = true end
         for i = 1, #self.state.players do
             local p = self.state.players[i]
-            if winner and p.name == winner.name then
-                p.net = (share + rem) - p.bet
-                p.status = "DONE"
-                p.resultText = "WIN (Opponents Folded)"
-            else
-                p.net = -p.bet
-                p.status = "FOLD"
-                p.resultText = "Folded"
+            if p.role ~= "RAIL" then
+                if winner and p.name == winner.name then
+                    p.net = (share + rem) - p.bet
+                    p.status = "DONE"
+                    p.resultText = "WIN (Opponents Folded)"
+                else
+                    p.net = -p.bet
+                    p.status = "FOLD"
+                    p.resultText = "Folded"
+                end
             end
         end
+        local railNote = self:SettlePvpRailSidePot(winSet)
         local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
-        self:FinalizeRound(string.format("%s wins %s — everyone else folded!%s", winner and FG:ShortName(winner.name) or "?", FG:FormatMoneyPlain(pot - rake), rakeNote))
+        self:FinalizeRound(string.format("%s wins %s — everyone else folded!%s%s", winner and FG:ShortName(winner.name) or "?", FG:FormatMoneyPlain(pot - rake), rakeNote, railNote))
         return
     end
 
@@ -2938,7 +3380,7 @@ function Games:SettlePokerHands(wonByFold)
     local evals = {}
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        if p.status ~= "FOLD" then
+        if p.role ~= "RAIL" and p.status ~= "FOLD" then
             local ev = self:EvaluateBestHoldemHand(p.cards, pk.board)
             evals[i] = ev
             if ev.score > bestScore then bestScore = ev.score end
@@ -2946,9 +3388,11 @@ function Games:SettlePokerHands(wonByFold)
     end
 
     local winners = {}
+    local winSet = {}
     for i = 1, #self.state.players do
         if evals[i] and evals[i].score == bestScore then
             table.insert(winners, self.state.players[i])
+            winSet[self.state.players[i].name] = true
         end
     end
 
@@ -2960,29 +3404,32 @@ function Games:SettlePokerHands(wonByFold)
 
     for i = 1, #self.state.players do
         local p = self.state.players[i]
-        local ev = evals[i]
-        if ev and ev.score == bestScore then
-            local extra = (not firstGiven) and rem or 0
-            firstGiven = true
-            p.net = (share + extra) - p.bet
-            p.status = "DONE"
-            p.resultText = ((#winners > 1) and "TIE: " or "WIN: ") .. ev.label
-            table.insert(winNames, FG:ShortName(p.name))
-            winLabel = ev.label
-        elseif p.status == "FOLD" then
-            p.net = -p.bet
-            p.resultText = "Folded"
-        else
-            p.net = -p.bet
-            p.status = "OUT"
-            p.resultText = ev and ev.label or "Lost"
+        if p.role ~= "RAIL" then
+            local ev = evals[i]
+            if ev and ev.score == bestScore then
+                local extra = (not firstGiven) and rem or 0
+                firstGiven = true
+                p.net = (share + extra) - p.bet
+                p.status = "DONE"
+                p.resultText = ((#winners > 1) and "TIE: " or "WIN: ") .. ev.label
+                table.insert(winNames, FG:ShortName(p.name))
+                winLabel = ev.label
+            elseif p.status == "FOLD" then
+                p.net = -p.bet
+                p.resultText = "Folded"
+            else
+                p.net = -p.bet
+                p.status = "OUT"
+                p.resultText = ev and ev.label or "Lost"
+            end
         end
     end
+    local railNote = self:SettlePvpRailSidePot(winSet)
 
     local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
     local headline = (#winners > 1)
-        and string.format("SPLIT POT! %s tied with %s (%s%s).", table.concat(winNames, " & "), winLabel, FG:FormatMoneyPlain(pot - rake), rakeNote)
-        or string.format("%s wins %s with %s%s!", winNames[1] or "?", FG:FormatMoneyPlain(pot - rake), winLabel, rakeNote)
+        and string.format("SPLIT POT! %s tied with %s (%s%s).%s", table.concat(winNames, " & "), winLabel, FG:FormatMoneyPlain(pot - rake), rakeNote, railNote)
+        or string.format("%s wins %s with %s%s!%s", winNames[1] or "?", FG:FormatMoneyPlain(pot - rake), winLabel, rakeNote, railNote)
     self:FinalizeRound(headline)
 end
 
@@ -3068,7 +3515,7 @@ function Games:HandlePlayerAction(sender, rawAction)
         end
 
     elseif self.state.game == FG.GAMES.DICE then
-        if action ~= "ROLL" or self.state.turnIndex ~= idx or p.roll ~= nil then return end
+        if action ~= "ROLL" or p.roll ~= nil then return end
         self:ApplyDiceRoll(p, idx, math.random(1, 1000))
         return
 
@@ -3091,10 +3538,16 @@ function Games:HandlePlayerAction(sender, rawAction)
         self.state.turnIndex = 0
 
         local sid = self.state.sessionId
-        local nextIdx = idx + 1
+        local nextIdx = 0
+        for j = idx + 1, #self.state.players do
+            if self.state.players[j].role ~= "RAIL" and self.state.players[j].status == "WAITING" then
+                nextIdx = j
+                break
+            end
+        end
         FG:After(1.35, function()
             if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
-            if nextIdx <= #self.state.players then
+            if nextIdx > 0 then
                 self.state.turnIndex = nextIdx
                 self.state.players[nextIdx].status = "PLAYING"
                 self.state.players[nextIdx].resultText = "Your Turn!"
@@ -3184,7 +3637,7 @@ function Games:HandlePlayerAction(sender, rawAction)
             -- Everyone else still in the hand must respond to the bet/raise!
             for j = 1, #self.state.players do
                 local op = self.state.players[j]
-                if j ~= idx and op.status ~= "FOLD" then
+                if j ~= idx and op.role ~= "RAIL" and op.status ~= "FOLD" then
                     op.acted = false
                 end
             end
@@ -3218,17 +3671,27 @@ function Games:ScheduleSimBotTurn()
     if self._simPending then return end
 
     local cur = self:GetCurrentTurnPlayer()
+    if self.state.game == FG.GAMES.DICE then
+        for i = 1, #self.state.players do
+            local cand = self.state.players[i]
+            if FG:IsSimBot(cand.name) and cand.roll == nil then
+                cur = cand
+                break
+            end
+        end
+    end
     if not cur or not FG:IsSimBot(cur.name) then return end
 
     local sid = self.state.sessionId
+    local targetName = cur.name
     self._simPending = true
-    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 1.0 or 0.65
+    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 1.0 or 0.55
     FG:After(delay, function()
         self._simPending = false
         if not FG.simMode or not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
             return
         end
-        local active = self:GetCurrentTurnPlayer()
+        local active = (self.state.game == FG.GAMES.DICE) and self:GetPlayerEntry(targetName) or self:GetCurrentTurnPlayer()
         if not active or not FG:IsSimBot(active.name) then return end
 
         if self.state.game == FG.GAMES.BLACKJACK then
@@ -3249,6 +3712,16 @@ end
 -- Host helper to force-advance an AFK player so a game never stalls
 function Games:HostForceTurn()
     if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if self.state.game == FG.GAMES.DICE then
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if p.roll == nil then
+                self:HandlePlayerAction(p.name, "ROLL")
+                return
+            end
+        end
+        return
+    end
     local cur = self:GetCurrentTurnPlayer()
     if not cur then return end
     if self.state.game == FG.GAMES.BLACKJACK then
@@ -3256,7 +3729,7 @@ function Games:HostForceTurn()
     elseif self.state.game == FG.GAMES.POKER then
         local toCall = math.max(0, (self.state.poker and self.state.poker.currentBet or 0) - (cur.streetBet or 0))
         self:HandlePlayerAction(cur.name, (toCall == 0) and "CHECK" or "FOLD")
-    elseif self.state.game == FG.GAMES.DEATHROLL or self.state.game == FG.GAMES.DICE then
+    elseif self.state.game == FG.GAMES.DEATHROLL then
         self:HandlePlayerAction(cur.name, "ROLL")
     elseif self.state.game == FG.GAMES.SLOTS then
         self:HandlePlayerAction(cur.name, "SPIN")
@@ -3478,6 +3951,8 @@ function Games:SerializeState()
             tostring(p.streetBet or 0),
             tostring(p.mountId or 1),
             FG:EscapeField(p.mountName or ""),
+            (p.role == "RAIL") and "R" or "",
+            FG:EscapeField(p.backTarget or ""),
         }
         table.insert(pChunks, table.concat(pFields, ":"))
     end
@@ -3621,6 +4096,8 @@ function Games:DeserializeState(payload)
                     streetBet = tonumber(pf[17]) or 0,
                     mountId = tonumber(pf[18]) or (((i - 1) % #self.RACE_MOUNTS) + 1),
                     mountName = FG:UnescapeField(pf[19] or ""),
+                    role = (pf[20] == "R") and "RAIL" or "SEAT",
+                    backTarget = FG:UnescapeField(pf[21] or ""),
                 })
             end
         end
