@@ -6,7 +6,7 @@ FG.UI_Main = UI
 
 local STAGE_W = 640
 local STAGE_H = 236
-local ROSTER_VISIBLE = 6
+local ROSTER_VISIBLE = 18
 local IDLE_VISIBLE = 9
 local BANK_ACCT_VISIBLE = 5
 local BANK_JRN_VISIBLE = 6
@@ -36,8 +36,8 @@ local DIE_FACES = {
 -- Initialization & Public Show/Hide API
 ---------------------------------------------------------------------
 function UI:Init()
-    self.selectedGame = FG:GetSetting("lastGame", (FG.Games and FG.Games.state and FG.Games.state.game) or FG.GAMES.BLACKJACK)
-    if not FG.GAME_INFO[self.selectedGame] then self.selectedGame = FG.GAMES.BLACKJACK end
+    self.selectedGame = FG:GetSetting("lastGame", (FG.Games and FG.Games.state and FG.Games.state.game) or FG.GAMES.TUG)
+    if not FG:IsActiveGame(self.selectedGame) then self.selectedGame = FG.GAMES.TUG end
     self.slotAnimTicker = nil
     self.slotDisplayReels = { 1, 6, 3 }
     self.battleAnimTicker = nil
@@ -60,6 +60,9 @@ function UI:Init()
     FG:RegisterCallback("DICE_ROLLED", function(playerName, rollVal, maxVal) self:PlayDiceAnimation(playerName, rollVal, maxVal) end)
     FG:RegisterCallback("BATTLE_STARTED", function(battle) self:PlayBattleAnimation(battle) end)
     FG:RegisterCallback("RACE_STARTED", function(race) self:PlayRaceAnimation(race) end)
+    FG:RegisterCallback("TUG_STARTED", function(tug) self:OnTugStarted(tug) end)
+    FG:RegisterCallback("TUG_TICK", function(tug) self:OnTugTick(tug) end)
+    FG:RegisterCallback("TUG_LOCAL_PULL", function(key, mySide, nextKey, totalPulls) self:OnTugLocalPull(key, mySide, nextKey, totalPulls) end)
     FG:RegisterCallback("ROUND_SETTLED", function(st)
         local isParticipant = FG.Games and (FG.Games:IsHost() or FG.Games:GetMyPlayerEntry() ~= nil)
         local inCombat = InCombatLockdown and InCombatLockdown()
@@ -167,27 +170,58 @@ end
 local function CreateVisualDie(parent)
     local T = FG.Theme
     local die = CreateFrame("Frame", nil, parent)
-    die:SetSize(56, 56)
+    die:SetSize(52, 52)
 
+    -- Soft floor shadow underneath (shifts down & shrinks when die bounces in the air!)
     local sh = die:CreateTexture(nil, "BACKGROUND", nil, -8)
     sh:SetTexture("Interface\\Buttons\\WHITE8X8")
-    sh:SetPoint("TOPLEFT", die, "TOPLEFT", 2, -2)
-    sh:SetPoint("BOTTOMRIGHT", die, "BOTTOMRIGHT", 2, -2)
-    sh:SetVertexColor(0, 0, 0, 0.35)
+    sh:SetSize(52, 14)
+    sh:SetPoint("BOTTOM", die, "BOTTOM", 3, -9)
+    sh:SetVertexColor(0, 0, 0, 0.42)
+    T:Circle(sh)
+    die._shadow = sh
 
+    -- 3D Extruded Right Side Bevel
+    local sideR = die:CreateTexture(nil, "BACKGROUND", nil, -6)
+    sideR:SetTexture("Interface\\Buttons\\WHITE8X8")
+    sideR:SetPoint("TOPRIGHT", die, "TOPRIGHT", 5, -3)
+    sideR:SetPoint("BOTTOMRIGHT", die, "BOTTOMRIGHT", 5, -5)
+    sideR:SetWidth(5)
+    sideR:SetVertexColor(0.68, 0.64, 0.56, 1)
+    die._sideR = sideR
+
+    -- 3D Extruded Bottom Side Bevel
+    local sideB = die:CreateTexture(nil, "BACKGROUND", nil, -6)
+    sideB:SetTexture("Interface\\Buttons\\WHITE8X8")
+    sideB:SetPoint("BOTTOMLEFT", die, "BOTTOMLEFT", 3, -5)
+    sideB:SetPoint("BOTTOMRIGHT", die, "BOTTOMRIGHT", 5, -5)
+    sideB:SetHeight(5)
+    sideB:SetVertexColor(0.56, 0.52, 0.45, 1)
+    die._sideB = sideB
+
+    -- Main Top Face with Ivory Gradient & Glossy Specular Highlight
     local fill = T:Fill(die, T.C.cardTop, "BACKGROUND", -5, 1)
     T:Gradient(fill, "VERTICAL", T.C.cardBot, T.C.cardTop)
-    T:Border(die, { 0, 0, 0, 0.40 }, 1, 1)
+    die._fill = fill
+    die._border = T:Border(die, { 0, 0, 0, 0.45 }, 1, 1)
+    die._glow = T:Glow(die, T.C.gold, 3, 0.35)
+
+    local gloss = die:CreateTexture(nil, "ARTWORK", nil, 0)
+    gloss:SetTexture("Interface\\Buttons\\WHITE8X8")
+    gloss:SetPoint("TOPLEFT", die, "TOPLEFT", 2, -2)
+    gloss:SetPoint("TOPRIGHT", die, "TOPRIGHT", -2, -2)
+    gloss:SetHeight(14)
+    T:Gradient(gloss, "VERTICAL", { 1, 1, 1, 0 }, { 1, 1, 1, 0.28 })
 
     local coords = {
-        { -14,  14 }, { -14,   0 }, { -14, -14 },
+        { -13,  13 }, { -13,   0 }, { -13, -13 },
         {   0,   0 },
-        {  14,  14 }, {  14,   0 }, {  14, -14 },
+        {  13,  13 }, {  13,   0 }, {  13, -13 },
     }
     die.pips = {}
     for i = 1, 7 do
         local pip = die:CreateTexture(nil, "OVERLAY")
-        pip:SetSize(9, 9)
+        pip:SetSize(8, 8)
         pip:SetTexture("Interface\\Buttons\\WHITE8X8")
         pip:SetVertexColor(T.C.cardInk[1], T.C.cardInk[2], T.C.cardInk[3], 1)
         T:Circle(pip)
@@ -234,6 +268,9 @@ function UI:BuildFrame()
         if self.pokerRaisePopover and self.pokerRaisePopover:IsShown() then
             self.pokerRaisePopover:Hide()
         end
+        if self.railPickPopover and self.railPickPopover:IsShown() then
+            self.railPickPopover:Hide()
+        end
     end)
 
     self.frame = f
@@ -246,10 +283,78 @@ function UI:BuildFrame()
     self:BuildStageCard(f)
     self:BuildActionBar(f)
     self:BuildSessionRoster(f)
+    self:BuildTugMeter(f)
     self:BuildBankView(f)
     self:BuildCelebrationOverlay(self.stageCard)
+    self:BuildSimPlayerBar(f)
 
     f:Hide()
+end
+
+---------------------------------------------------------------------
+-- Sim Player Control Dock (ONLY shown in Sim Player Mode, OUTSIDE real UI!)
+---------------------------------------------------------------------
+function UI:BuildSimPlayerBar(parent)
+    local T = FG.Theme
+    local bar = CreateFrame("Frame", nil, parent)
+    bar:SetSize(704, 34)
+    bar:SetPoint("TOP", parent, "BOTTOM", 0, -6)
+    T:Shadow(bar, 4)
+    T:Fill(bar, { 0.08, 0.06, 0.14, 0.96 }, "BACKGROUND", -5, 1)
+    T:Border(bar, { T.C.violet[1], T.C.violet[2], T.C.violet[3], 0.72 }, 1, 1)
+
+    local lbl = bar:CreateFontString(nil, "OVERLAY")
+    lbl:SetFontObject(T.F.label)
+    lbl:SetTextColor(T.C.violetText[1], T.C.violetText[2], T.C.violetText[3], 1)
+    lbl:SetPoint("LEFT", bar, "LEFT", 12, 0)
+    lbl:SetText("SIM PLAYER VIEW · BOT HOST: JAINA")
+    bar.lbl = lbl
+
+    local swBtn = T:Button(bar, "secondary", "S", "Switch Game", { width = 92, height = 22 })
+    swBtn:SetPoint("RIGHT", bar, "RIGHT", -8, 0)
+    swBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        FG.Games:ResetLocalState()
+        FG:FireCallback("STATE_UPDATED")
+    end)
+    swBtn:SetTooltip("Switch Game", "Close Jaina's simulated table and return to Setup to pick another game or raid size.")
+    bar.switchBtn = swBtn
+
+    local stakeBtn = T:Button(bar, "secondary", "S", "+5g Stakes", { width = 82, height = 22 })
+    stakeBtn:SetPoint("RIGHT", swBtn, "LEFT", -6, 0)
+    stakeBtn:SetScript("OnClick", function()
+        FG:PlaySound("COIN")
+        local cur = (FG.Games.state and FG.Games.state.betCopper) or 100000
+        FG.Games:HostChangeBuyIn(cur + 50000)
+    end)
+    stakeBtn:SetTooltip("Simulate Host Raising Buy-In", "Have Bot Host Jaina raise stakes by +5g so you can see the real player alert!")
+    bar.stakeBtn = stakeBtn
+
+    local lobBtn = T:Button(bar, "secondary", "S", "Bot: Lobby", { width = 82, height = 22 })
+    lobBtn:SetPoint("RIGHT", stakeBtn, "LEFT", -6, 0)
+    lobBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        FG.Games:ReturnToLobby()
+    end)
+    lobBtn:SetTooltip("Bot Host: Return to Lobby", "Have Bot Host Jaina return the table to the Lobby.")
+    bar.lobbyBtn = lobBtn
+
+    local dealBtn = T:Button(bar, "violet", "S", "Bot: Deal", { width = 86, height = 22 })
+    dealBtn:SetPoint("RIGHT", lobBtn, "LEFT", -6, 0)
+    dealBtn:SetScript("OnClick", function()
+        FG:PlaySound("START")
+        local st = FG.Games.state
+        if st and st.phase == FG.PHASE.PAYOUT then
+            FG.Games:ReturnToLobby()
+        else
+            FG.Games:StartGame()
+        end
+    end)
+    dealBtn:SetTooltip("Bot Host: Deal / Next Lobby", "In Lobby: force Bot Host Jaina to start the round. In Payout: return to the Lobby for fresh betting!")
+    bar.dealBtn = dealBtn
+
+    bar:Hide()
+    self.simPlayerBar = bar
 end
 
 ---------------------------------------------------------------------
@@ -432,21 +537,29 @@ function UI:BuildSoloEmptyState(parent)
     simSizeSeg:SetSelected(FG.simSize or 4)
     self.soloSimSizeSeg = simSizeSeg
 
-    local simCTA = T:Button(p, "primary", "L", "Launch simulator", { width = 186 })
-    simCTA:SetPoint("TOP", simSizeSeg, "BOTTOM", -74, -14)
+    local simCTA = T:Button(p, "primary", "L", "Host simulator", { width = 148 })
+    simCTA:SetPoint("TOP", simSizeSeg, "BOTTOM", -144, -14)
     simCTA:SetScript("OnClick", function()
         FG:PlaySound("START")
-        FG:ToggleSimMode(true, FG.simSize or 4)
+        FG:ToggleSimMode(true, FG.simSize or 4, false)
     end)
 
-    local ledCTA = T:Button(p, "secondary", "L", "Open ledger", { width = 136, icon = FG.ICONS.BOOK })
-    ledCTA:SetPoint("LEFT", simCTA, "RIGHT", 12, 0)
+    local plrCTA = T:Button(p, "gold", "L", "Player simulator", { width = 152 })
+    plrCTA:SetPoint("LEFT", simCTA, "RIGHT", 10, 0)
+    plrCTA:SetScript("OnClick", function()
+        FG:PlaySound("START")
+        FG:ToggleSimMode(true, FG.simSize or 4, true)
+    end)
+    plrCTA:SetTooltip("Simulate Player Experience", "Jaina (Bot Host) opens the table so you see the exact non-host Player UI, Deposits, Rail Betting, and Cash-Outs!")
+
+    local ledCTA = T:Button(p, "secondary", "L", "Ledger", { width = 104, icon = FG.ICONS.BOOK })
+    ledCTA:SetPoint("LEFT", plrCTA, "RIGHT", 10, 0)
     ledCTA:SetScript("OnClick", function()
         FG:PlaySound("CLICK")
         if FG.UI_Stats then FG.UI_Stats:Show() end
     end)
 
-    local hints = { "/gmate sim 10", "/gmate sim 20", "/gmate sim 40", "/gmate stats" }
+    local hints = { "/gmate simplayer 40", "/gmate sim 40", "/gmate stats" }
     local totalW = 0
     local chips = {}
     for i = 1, #hints do
@@ -478,18 +591,30 @@ function UI:BuildSetupPanel(parent)
     helper:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
     helper:SetPoint("TOPRIGHT", p, "TOPRIGHT", -16, -11)
     helper:SetText("Anyone in your group can host — tables sync automatically.")
+    self.setupHelperTxt = helper
 
-    -- Balanced 7-Game Grid (Row 1: 4 cards x 154px = 640px | Row 2: 3 cards x 208px = 640px)
+    -- In Sim Mode, let you toggle between testing as Host vs testing as a regular Player!
+    local simRoleSeg = T:Segmented(p, 168, 20, {
+        { id = false, label = "Sim: Host",   tooltip = "You host the table and control table settings & dealing." },
+        { id = true,  label = "Sim: Player", tooltip = "Jaina (Bot Host) opens the table so you test the real non-host Player experience!" },
+    }, function(val)
+        FG.simAsPlayer = val and true or false
+        self:RefreshSetupPanel()
+    end, { gold = true, font = T.F.label })
+    simRoleSeg:SetPoint("TOPRIGHT", p, "TOPRIGHT", -16, -8)
+    simRoleSeg:Hide()
+    self.setupSimRoleSeg = simRoleSeg
+
+    -- Symmetrical 6-Game Grid (2 rows x 3 cards x 208px = 640px!)
     self.setupGameCards = {}
     for idx, gid in ipairs(FG.GAME_ORDER) do
         local info = FG.GAME_INFO[gid]
-        local isRow1 = (idx <= 4)
-        local col = isRow1 and (idx - 1) or (idx - 5)
-        local row = isRow1 and 0 or 1
-        local cardW = isRow1 and 154 or 208
+        local col = (idx - 1) % 3
+        local row = math.floor((idx - 1) / 3)
+        local cardW = 208
         local stepX = cardW + 8
-        local icSz = isRow1 and 34 or 40
-        local txtX = isRow1 and 50 or 62
+        local icSz = 40
+        local txtX = 62
         local txtW = cardW - txtX - 8
 
         local card = CreateFrame("Button", nil, p)
@@ -656,7 +781,11 @@ function UI:BuildSetupPanel(parent)
         FG:PlaySound("START")
         FG:SaveSetting("defaultBetCopper", copper)
         FG:SaveSetting("lastGame", self.selectedGame)
-        FG.Games:ClaimHost(self.selectedGame, copper)
+        if FG.simMode and FG.simAsPlayer then
+            FG.Games:StartSimAsPlayerTable(self.selectedGame, copper)
+        else
+            FG.Games:ClaimHost(self.selectedGame, copper)
+        end
     end)
     self.hostBtn = hostBtn
 
@@ -685,6 +814,20 @@ end
 function UI:RefreshSetupPanel()
     for gid, card in pairs(self.setupGameCards or {}) do
         card:UpdateVisual(gid == self.selectedGame)
+    end
+    if self.setupHelperTxt then self.setupHelperTxt:SetShown(not FG.simMode) end
+    if self.setupSimRoleSeg then
+        self.setupSimRoleSeg:SetShown(FG.simMode and true or false)
+        if FG.simMode then self.setupSimRoleSeg:SetSelected(FG.simAsPlayer and true or false) end
+    end
+    if self.hostBtn then
+        if FG.simMode and FG.simAsPlayer then
+            self.hostBtn:SetVariant("primary")
+            self.hostBtn:SetLabel("Join Jaina's table")
+        else
+            self.hostBtn:SetVariant("gold")
+            self.hostBtn:SetLabel("Host table")
+        end
     end
     self:RefreshBetPresetPills()
 end
@@ -968,15 +1111,15 @@ function UI:BuildContextStrip(parent)
     end)
 
     bar.statPot = T:Stat(bar, "POT", "LEFT")
-    bar.statPot:SetWidth(94)
-    bar.statPot:SetPoint("LEFT", bar, "LEFT", 392, 0)
+    bar.statPot:SetWidth(88)
+    bar.statPot:SetPoint("LEFT", bar, "LEFT", 386, 0)
 
     bar.statPlayers = T:Stat(bar, "PLAYERS", "LEFT")
-    bar.statPlayers:SetWidth(60)
-    bar.statPlayers:SetPoint("LEFT", bar, "LEFT", 492, 0)
+    bar.statPlayers:SetWidth(54)
+    bar.statPlayers:SetPoint("LEFT", bar, "LEFT", 476, 0)
 
-    -- Right controls: Post summary icon + End Table / Leave button
-    local closeTbl = T:Button(bar, "danger", "S", "End Table", { width = 76, height = 24 })
+    -- Right controls: Roster Side-Drawer toggle + Post summary icon + End Table / Leave button
+    local closeTbl = T:Button(bar, "danger", "S", "End Table", { width = 72, height = 24 })
     closeTbl:SetPoint("RIGHT", bar, "RIGHT", -10, 0)
     closeTbl:SetScript("OnClick", function()
         FG:PlaySound("CLICK")
@@ -993,15 +1136,38 @@ function UI:BuildContextStrip(parent)
     bar.closeTblBtn = closeTbl
 
     local postBtn = T:IconButton(bar, FG.ICONS.CHAT, 24, "Post Summary to Chat", "Send a compact round summary to party/raid chat.")
-    postBtn:SetPoint("RIGHT", closeTbl, "LEFT", -8, 0)
+    postBtn:SetPoint("RIGHT", closeTbl, "LEFT", -6, 0)
     postBtn:SetScript("OnClick", function()
         FG:PlaySound("CLICK")
         FG.Games:AnnounceSummary(true)
     end)
     bar.postBtn = postBtn
 
+    local rosterBtn = T:Button(bar, "pill", "S", "Roster", { width = 56, height = 24 })
+    rosterBtn:SetPoint("RIGHT", postBtn, "LEFT", -6, 0)
+    rosterBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        local curOpen = self:IsRosterDrawerOpen()
+        self.rosterDrawerPref = not curOpen
+        self:Refresh()
+    end)
+    rosterBtn:SetTooltip("Toggle Players Drawer", "Open or close the side Players & Bank Management drawer (opens automatically for Host).", "ANCHOR_BOTTOM")
+    bar.rosterBtn = rosterBtn
+
     bar:Hide()
     self.contextStrip = bar
+end
+
+function UI:IsRosterDrawerOpen()
+    local isHost = (FG.Games and FG.Games:IsHost()) and true or false
+    if self._lastRosterIsHost ~= isHost then
+        self._lastRosterIsHost = isHost
+        self.rosterDrawerPref = nil
+    end
+    if self.rosterDrawerPref ~= nil then
+        return self.rosterDrawerPref and true or false
+    end
+    return isHost
 end
 
 function UI:RefreshContextStrip(st)
@@ -1064,16 +1230,28 @@ function UI:RefreshContextStrip(st)
         bar.closeTblBtn:SetLabel("Leave")
         bar.closeTblBtn:SetTooltip("Leave Table", "Leave your seat at the table.", "ANCHOR_BOTTOM")
     end
-    bar.postBtn:SetShown(isHost and not G.closingCashoutMode)
+    local showPost = isHost and not G.closingCashoutMode
+    bar.postBtn:SetShown(showPost)
+    if bar.rosterBtn then
+        bar.rosterBtn:ClearAllPoints()
+        if showPost then
+            bar.rosterBtn:SetPoint("RIGHT", bar.postBtn, "LEFT", -6, 0)
+        else
+            bar.rosterBtn:SetPoint("RIGHT", bar.closeTblBtn, "LEFT", -6, 0)
+        end
+        bar.rosterBtn:SetActive(self:IsRosterDrawerOpen())
+    end
 end
 
 ---------------------------------------------------------------------
--- Zone 3: Stage Card (672 x 260 at y = -112, inner 640 x 236)
+-- Zone 3: Expanded Stage Card (672 x 456 at y = -112)
+--   Top:    640 x 236 Game Stage (stageInner)
+--   Bottom: 640 x 194 Live Seating & Rail Backing Board (betBoard)
 ---------------------------------------------------------------------
 function UI:BuildStageCard(parent)
     local T = FG.Theme
     local card = T:Card(parent, {})
-    card:SetSize(672, 260)
+    card:SetSize(672, 456)
     card:SetPoint("TOPLEFT", parent, "TOPLEFT", 16, -112)
     card._glow = T:Glow(card, T.C.emerald, 3, 0.30)
 
@@ -1126,14 +1304,815 @@ function UI:BuildStageCard(parent)
     self.stageInner = inner
 
     self:BuildStageLobby(inner)
-    self:BuildStageBlackjack(inner)
+    self:BuildStageBlackjack(card)
     self:BuildStageHoldem(inner)
     self:BuildStageDice(inner)
     self:BuildStageSlots(inner)
     self:BuildStageBattle(inner)
     self:BuildStageRace(inner)
+    self:BuildStageTug(inner)
+
+    -- Subtle divider separating Top Game Stage from Bottom Live Seating & Backing Board
+    local bDiv = T:Line(card, true, STAGE_W, { 1, 1, 1, 0.10 })
+    bDiv:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -252)
+    self.betBoardDiv = bDiv
+    self:BuildBetBoard(card)
 
     card:Hide()
+end
+
+---------------------------------------------------------------------
+-- Zone 3H: Live Seating & Rail Backing Board (640 x 194 inside stageCard)
+-- Shows EVERY active seat, WHO YOU are betting on, and WHO everyone else is betting on!
+---------------------------------------------------------------------
+function UI:BuildBetBoard(card)
+    local T = FG.Theme
+    local bd = CreateFrame("Frame", nil, card)
+    bd:SetSize(STAGE_W, 194)
+    bd:SetPoint("TOPLEFT", card, "TOPLEFT", 16, -256)
+    self.betBoard = bd
+
+    -- Header bar (640 x 22): Bold "YOUR BET" status + Rail Pot chip + Role Toggle
+    local hdr = CreateFrame("Frame", nil, bd)
+    hdr:SetSize(STAGE_W, 22)
+    hdr:SetPoint("TOPLEFT", bd, "TOPLEFT", 0, 0)
+
+    local bTitle = hdr:CreateFontString(nil, "OVERLAY")
+    bTitle:SetFontObject(T.F.h2)
+    bTitle:SetPoint("LEFT", hdr, "LEFT", 0, 0)
+    bTitle:SetWidth(420)
+    bTitle:SetJustifyH("LEFT")
+    bTitle:SetWordWrap(false)
+    bd.title = bTitle
+
+    local bRoleBtn = T:Button(hdr, "secondary", "S", "Move to Rail", { width = 92, height = 20 })
+    bRoleBtn:SetPoint("RIGHT", hdr, "RIGHT", 0, 0)
+    bRoleBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        local meP = FG.Games:GetMyPlayerEntry()
+        if not meP then return end
+        FG.Games:RequestToggleRole(meP.role ~= "RAIL")
+    end)
+    bRoleBtn:Hide()
+    bd.roleBtn = bRoleBtn
+
+    local bSubChip = T:Chip(hdr, "CLICK A SEAT TO BACK", "azure", { height = 18 })
+    bSubChip:SetPoint("RIGHT", bRoleBtn, "LEFT", -6, 0)
+    bSubChip:Hide()
+    bd.subChip = bSubChip
+
+    -- Mode A: 9 Interactive Seat & Backers Cards (Blackjack 4, Derby 6, DR/Slots 8, Hold'em 9)
+    bd.seatCards = {}
+    for i = 1, 9 do
+        local sc = CreateFrame("Button", nil, bd)
+        sc:SetSize(154, 76)
+        sc._bg = T:Fill(sc, { 0.05, 0.06, 0.09, 0.86 }, "BACKGROUND", -5, 1)
+        sc._border = T:Border(sc, { 1, 1, 1, 0.12 }, 1, 1)
+        sc._glow = T:Glow(sc, T.C.emerald, 2, 0.30)
+
+        local stripe = sc:CreateTexture(nil, "ARTWORK", nil, 0)
+        stripe:SetTexture("Interface\\Buttons\\WHITE8X8")
+        stripe:SetPoint("TOPLEFT", sc, "TOPLEFT", 1, -1)
+        stripe:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -1, -1)
+        stripe:SetHeight(2)
+        sc._stripe = stripe
+
+        local badge = T:Chip(sc, "YOUR BET", "solidGold", { height = 15 })
+        badge:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -5, -5)
+        badge:Hide()
+        sc.badge = badge
+
+        local nameTxt = sc:CreateFontString(nil, "OVERLAY")
+        nameTxt:SetFontObject(T.F.body)
+        nameTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -6)
+        nameTxt:SetJustifyH("LEFT")
+        nameTxt:SetWordWrap(false)
+        sc.nameTxt = nameTxt
+
+        local statusTxt = sc:CreateFontString(nil, "OVERLAY")
+        statusTxt:SetFontObject(T.F.small)
+        statusTxt:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+        statusTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -23)
+        statusTxt:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -8, -23)
+        statusTxt:SetJustifyH("LEFT")
+        statusTxt:SetWordWrap(false)
+        sc.statusTxt = statusTxt
+
+        local backersTxt = sc:CreateFontString(nil, "OVERLAY")
+        backersTxt:SetFontObject(T.F.small)
+        backersTxt:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+        backersTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -39)
+        backersTxt:SetPoint("BOTTOMRIGHT", sc, "BOTTOMRIGHT", -8, 5)
+        backersTxt:SetJustifyH("LEFT")
+        backersTxt:SetJustifyV("TOP")
+        backersTxt:SetWordWrap(true)
+        sc.backersTxt = backersTxt
+
+        sc:SetScript("OnEnter", function(selfC)
+            if selfC._canClick and not selfC._isMyBet then
+                selfC._border:SetColor({ T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.95 })
+                selfC._bg:SetVertexColor(0.09, 0.11, 0.16, 0.94)
+            end
+            if selfC._ttTitle then
+                GameTooltip:SetOwner(selfC, "ANCHOR_TOP")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(selfC._ttTitle, 1, 0.92, 0.72)
+                if selfC._ttBody then GameTooltip:AddLine(selfC._ttBody, 0.82, 0.86, 0.92, true) end
+                GameTooltip:Show()
+            end
+        end)
+        sc:SetScript("OnLeave", function(selfC)
+            if selfC._idleBorder and not selfC._isMyBet then
+                selfC._border:SetColor(selfC._idleBorder)
+                selfC._bg:SetVertexColor(selfC._idleBg[1], selfC._idleBg[2], selfC._idleBg[3], selfC._idleBg[4])
+            end
+            GameTooltip:Hide()
+        end)
+        sc:SetScript("OnClick", function(selfC)
+            if selfC._isOpenSeat then
+                FG:PlaySound("CLICK")
+                local meP = FG.Games:GetMyPlayerEntry()
+                if not meP then
+                    FG.Games:RequestJoin()
+                elseif meP.role == "RAIL" then
+                    FG.Games:RequestToggleRole(false)
+                end
+            elseif selfC._canClick and selfC._targetName then
+                FG:PlaySound("CLICK")
+                FG.Games:RequestSetRailTarget(selfC._targetName)
+            end
+        end)
+        sc:Hide()
+        bd.seatCards[i] = sc
+    end
+
+    -- Mode B: 2 Battle Arena Side-Backer Cards (315 x 164 each)
+    bd.battleSides = {}
+    for s = 1, 2 do
+        local isL = (s == 1)
+        local sCol = isL and T.C.crimson or T.C.azure
+        local bc = CreateFrame("Button", nil, bd)
+        bc:SetSize(315, 164)
+        bc:SetPoint("TOPLEFT", bd, "TOPLEFT", isL and 0 or 325, -28)
+        bc._bg = T:Fill(bc, { 0.05, 0.06, 0.09, 0.82 }, "BACKGROUND", -5, 1)
+        bc._border = T:Border(bc, { sCol[1], sCol[2], sCol[3], 0.45 }, 1, 1)
+        bc._glow = T:Glow(bc, T.C.emerald, 2, 0.30)
+        bc._sideCol = sCol
+
+        local topLine = bc:CreateTexture(nil, "ARTWORK", nil, 0)
+        topLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+        topLine:SetPoint("TOPLEFT", bc, "TOPLEFT", 1, -1)
+        topLine:SetPoint("TOPRIGHT", bc, "TOPRIGHT", -1, -1)
+        topLine:SetHeight(2)
+        topLine:SetVertexColor(sCol[1], sCol[2], sCol[3], 0.90)
+        bc._topLine = topLine
+
+        local bHdr = bc:CreateFontString(nil, "OVERLAY")
+        bHdr:SetFontObject(T.F.h2)
+        bHdr:SetPoint("TOPLEFT", bc, "TOPLEFT", 10, -8)
+        bHdr:SetWidth(200)
+        bHdr:SetJustifyH("LEFT")
+        bHdr:SetWordWrap(false)
+        bc.hdrTxt = bHdr
+
+        local bChip = T:Chip(bc, "YOUR BET", "solidGold", { height = 16 })
+        bChip:SetPoint("TOPRIGHT", bc, "TOPRIGHT", -8, -7)
+        bChip:Hide()
+        bc.pickChip = bChip
+
+        local bOdds = bc:CreateFontString(nil, "OVERLAY")
+        bOdds:SetFontObject(T.F.small)
+        bOdds:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+        bOdds:SetPoint("TOPLEFT", bc, "TOPLEFT", 10, -26)
+        bOdds:SetWidth(295)
+        bOdds:SetJustifyH("LEFT")
+        bOdds:SetWordWrap(false)
+        bc.oddsTxt = bOdds
+
+        local bList = bc:CreateFontString(nil, "OVERLAY")
+        bList:SetFontObject(T.F.small)
+        bList:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+        bList:SetPoint("TOPLEFT", bc, "TOPLEFT", 10, -44)
+        bList:SetPoint("BOTTOMRIGHT", bc, "BOTTOMRIGHT", -10, 8)
+        bList:SetJustifyH("LEFT")
+        bList:SetJustifyV("TOP")
+        bList:SetWordWrap(true)
+        bc.listTxt = bList
+
+        bc:SetScript("OnClick", function()
+            local st = FG.Games and FG.Games.state
+            if st and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT) then
+                FG:PlaySound("CLICK")
+                FG.Games:RequestPickSide(s)
+            end
+        end)
+        bc:Hide()
+        bd.battleSides[s] = bc
+    end
+
+    -- Mode C: 12 High Roll Open Leaderboard Tiles (3 cols x 4 rows of 208 x 37)
+    bd.diceTiles = {}
+    for i = 1, 12 do
+        local col = (i - 1) % 3
+        local row = math.floor((i - 1) / 3)
+        local dt = CreateFrame("Frame", nil, bd)
+        dt:SetSize(208, 37)
+        dt:SetPoint("TOPLEFT", bd, "TOPLEFT", col * 216, -28 - row * 42)
+        dt._bg = T:Fill(dt, { 0.05, 0.06, 0.09, 0.80 }, "BACKGROUND", -5, 1)
+        dt._border = T:Border(dt, { 1, 1, 1, 0.10 }, 1, 1)
+
+        local dRank = dt:CreateFontString(nil, "OVERLAY")
+        dRank:SetFontObject(T.F.small)
+        dRank:SetPoint("LEFT", dt, "LEFT", 8, 0)
+        dRank:SetWidth(24)
+        dRank:SetJustifyH("LEFT")
+        dt.rankTxt = dRank
+
+        local dName = dt:CreateFontString(nil, "OVERLAY")
+        dName:SetFontObject(T.F.small)
+        dName:SetPoint("LEFT", dRank, "RIGHT", 2, 0)
+        dName:SetWidth(118)
+        dName:SetJustifyH("LEFT")
+        dName:SetWordWrap(false)
+        dt.nameTxt = dName
+
+        local dVal = dt:CreateFontString(nil, "OVERLAY")
+        dVal:SetFontObject(T.F.num)
+        dVal:SetPoint("RIGHT", dt, "RIGHT", -8, 0)
+        dVal:SetJustifyH("RIGHT")
+        dt.valTxt = dVal
+
+        dt:Hide()
+        bd.diceTiles[i] = dt
+    end
+end
+
+function UI:RefreshBetBoard(st)
+    local T = FG.Theme
+    local G = FG.Games
+    local bd = self.betBoard
+    if not bd or not st then return end
+
+    -- Blackjack uses ONE unified full-felt stage during Playing & Payout (no duplicate bottom seats!)
+    local hideForBJ = (st.phase ~= FG.PHASE.LOBBY and st.game == FG.GAMES.BLACKJACK)
+    bd:SetShown(not hideForBJ)
+    if self.betBoardDiv then self.betBoardDiv:SetShown(not hideForBJ) end
+    if hideForBJ then return end
+
+    for i = 1, 9 do bd.seatCards[i]:Hide() end
+    for s = 1, 2 do bd.battleSides[s]:Hide() end
+    for i = 1, 12 do bd.diceTiles[i]:Hide() end
+    bd.roleBtn:Hide()
+    bd.subChip:Hide()
+
+    local me = G:GetMyPlayerEntry()
+    local isMeRail = (me ~= nil and me.role == "RAIL")
+
+    -- Mode B: 2-Side Backers / Teams Board (Battle Arena AND Tug of War!)
+    if st.game == FG.GAMES.BATTLE or st.game == FG.GAMES.TUG then
+        local isTug = (st.game == FG.GAMES.TUG)
+        local f1Info, f2Info, odds
+        if isTug then
+            f1Info = { name = "Team Crimson", color = "|cFFFF5C5C" }
+            f2Info = { name = "Team Azure",   color = "|cFF4DA6FF" }
+            odds = nil
+        else
+            local m = G:GetBattleMatchup((st.battle and st.battle.matchupId) or st.battleMatchup)
+            f1Info, f2Info = m.f1, m.f2
+            odds = G:GetBattleImpliedPayouts() or { c1 = 0, c2 = 0, mult1 = 0, mult2 = 0, pay1 = 0, pay2 = 0 }
+        end
+        local s1, s2 = {}, {}
+        local r1, r2 = 0, 0
+        local entry = G:GetRoundEntryCopper()
+        for _, pl in ipairs(st.players or {}) do
+            local target = (pl.side == 2) and s2 or s1
+            if FG:IsMe(pl.name) then
+                table.insert(target, 1, pl)
+            else
+                table.insert(target, pl)
+            end
+            local active = (st.phase == FG.PHASE.PLAYING) or (pl.nextVote ~= "SKIP" and pl.nextVote ~= "CASH" and (pl.name == st.host or (pl.bankCopper or 0) >= entry))
+            if active then
+                if pl.side == 2 then r2 = r2 + 1 else r1 = r1 + 1 end
+            end
+        end
+        if isTug then
+            local even = (r1 >= 1 and r1 == r2)
+            if me and me.nextVote == "SKIP" and st.phase == FG.PHASE.LOBBY then
+                bd.title:SetText(T:Hex("amber") .. "SITTING OUT|r " .. T:Hex("muted") .. "· Click either team to jump back in! (" .. r1 .. " vs " .. r2 .. ")|r")
+            elseif me then
+                local myF = (me.side == 2) and f2Info or f1Info
+                local balTag = even and (T:Hex("emerald") .. " · EVEN (" .. r1 .. "v" .. r2 .. ")|r") or (T:Hex("crimson") .. " · UNEVEN (" .. r1 .. "v" .. r2 .. ")|r")
+                bd.title:SetText(T:Hex("emerald") .. "YOUR TEAM:|r " .. myF.color .. myF.name .. "|r" .. balTag)
+            else
+                local balTag = even and (T:Hex("emerald") .. "EVEN (" .. r1 .. "v" .. r2 .. ")|r") or (T:Hex("crimson") .. "UNEVEN (" .. r1 .. "v" .. r2 .. ")|r")
+                bd.title:SetText(T:Hex("text") .. "TUG OF WAR TEAMS|r · " .. balTag)
+            end
+        elseif me then
+            local myF = (me.side == 2) and f2Info or f1Info
+            bd.title:SetText(T:Hex("emerald") .. "YOUR BET:|r " .. myF.color .. myF.name .. "|r " .. T:Hex("muted") .. "· " .. #(st.players or {}) .. " total backers|r")
+        else
+            bd.title:SetText(T:Hex("text") .. "BATTLE ARENA BACKERS|r " .. T:Hex("muted") .. "· " .. #(st.players or {}) .. " total|r")
+        end
+        if st.phase == FG.PHASE.LOBBY then
+            bd.subChip:ClearAllPoints()
+            bd.subChip:SetPoint("RIGHT", bd, "TOPRIGHT", 0, -11)
+            if isTug and not (r1 >= 1 and r1 == r2) then
+                bd.subChip:SetTone("crimson")
+                bd.subChip:SetText("MUST BE EVEN TEAMS!")
+            else
+                bd.subChip:SetTone("gold")
+                bd.subChip:SetText(isTug and "CLICK A TEAM TO SWITCH" or "CLICK A SIDE TO SWITCH")
+            end
+            bd.subChip:Show()
+        elseif st.phase == FG.PHASE.PAYOUT then
+            bd.subChip:ClearAllPoints()
+            bd.subChip:SetPoint("RIGHT", bd, "TOPRIGHT", 0, -11)
+            bd.subChip:SetTone("neutral")
+            bd.subChip:SetText(isTug and "TUG RESULTS" or "DUEL RESULTS")
+            bd.subChip:Show()
+        end
+
+        local function PaintSide(idx, fighter, list, mult, pay, activeCnt)
+            local bc = bd.battleSides[idx]
+            local isMySide = (me ~= nil and ((me.side or 1) == idx))
+            local winSide = isTug and (st.tug and st.tug.winnerSide) or (st.battle and st.battle.winnerSide)
+            local isWin = (st.phase == FG.PHASE.PAYOUT and winSide == idx)
+            bc.hdrTxt:SetText(fighter.color .. fighter.name .. "|r " .. T:Hex("muted") .. "(" .. (isTug and activeCnt or #list) .. ")|r")
+            local oddsStr
+            if isTug then
+                local bet = st.betCopper or 0
+                local winPay = bet * 2
+                oddsStr = (activeCnt > 0) and string.format("2.0x (%s) · %d ready", FG:FormatMoneyPlain(winPay), activeCnt) or "Click to join side"
+            else
+                oddsStr = (mult and mult > 0) and string.format("Implied %.1fx (%s)", mult, FG:FormatMoneyPlain(pay or 0)) or "Even odds"
+            end
+            bc.oddsTxt:SetText(oddsStr)
+            if isWin then
+                bc.pickChip:SetTone("solidGold"); bc.pickChip:SetText(isMySide and "YOU WON!" or "WINNERS"); bc.pickChip:Show()
+            elseif isMySide then
+                bc.pickChip:SetTone("emerald"); bc.pickChip:SetText(isTug and "YOUR TEAM" or "YOUR BET"); bc.pickChip:Show()
+            else
+                bc.pickChip:Hide()
+            end
+            bc._border:SetColor((isMySide or isWin) and T.C.emerald or { bc._sideCol[1], bc._sideCol[2], bc._sideCol[3], 0.45 })
+            bc._border:SetThickness((isMySide or isWin) and 2 or 1)
+            bc._glow:SetShown(isMySide or isWin, false)
+            if #list == 0 then
+                bc.listTxt:SetText(T:Hex("muted") .. "No players yet — click to join " .. fighter.name .. "!|r")
+            else
+                local parts = {}
+                for k = 1, math.min(18, #list) do
+                    local pl = list[k]
+                    local outTag = (st.phase == FG.PHASE.LOBBY and pl.nextVote == "SKIP") and (T:Hex("amber") .. " (OUT)|r") or ""
+                    if FG:IsMe(pl.name) then
+                        table.insert(parts, T:Hex("gold") .. "YOU|r" .. outTag)
+                    else
+                        local r, g, b = FG:GetClassColorRGB(pl.name)
+                        table.insert(parts, string.format("|cFF%02X%02X%02X%s|r%s", math.floor(r * 255), math.floor(g * 255), math.floor(b * 255), FG:ShortName(pl.name), outTag))
+                    end
+                end
+                if #list > 18 then
+                    table.insert(parts, T:Hex("muted") .. "+" .. (#list - 18) .. " more|r")
+                end
+                bc.listTxt:SetText(table.concat(parts, ", "))
+            end
+            bc:Show()
+        end
+        PaintSide(1, f1Info, s1, odds and odds.mult1, odds and odds.pay1, r1)
+        PaintSide(2, f2Info, s2, odds and odds.mult2, odds and odds.pay2, r2)
+        return
+    end
+
+    -- Mode C: High Roll 40-Man Live Open Roll Board
+    if st.game == FG.GAMES.DICE then
+        local allP = {}
+        local rolledCnt = 0
+        for _, pl in ipairs(st.players or {}) do
+            table.insert(allP, pl)
+            if pl.roll ~= nil then rolledCnt = rolledCnt + 1 end
+        end
+        table.sort(allP, function(a, b)
+            local ra, rb = a.roll or -1, b.roll or -1
+            if ra ~= rb then return ra > rb end
+            if FG:IsMe(a.name) ~= FG:IsMe(b.name) then return FG:IsMe(a.name) end
+            return a.name < b.name
+        end)
+        bd.title:SetText(string.format("%sOPEN HIGH ROLL BOARD|r %s· %d/%d rolled|r", T:Hex("gold"), T:Hex("muted"), rolledCnt, #allP))
+        if #allP > 12 then
+            bd.subChip:ClearAllPoints()
+            bd.subChip:SetPoint("RIGHT", bd, "TOPRIGHT", 0, -11)
+            bd.subChip:SetTone("neutral")
+            bd.subChip:SetText("TOP 12 OF " .. #allP)
+            bd.subChip:Show()
+        end
+
+        -- Guarantee YOU always appear in the 12-tile board even in a 40-man raid!
+        local shown = {}
+        local meShown = false
+        for i = 1, math.min(12, #allP) do
+            shown[i] = { p = allP[i], rank = i }
+            if FG:IsMe(allP[i].name) then meShown = true end
+        end
+        if not meShown and me then
+            for i = 13, #allP do
+                if FG:IsMe(allP[i].name) then
+                    shown[12] = { p = allP[i], rank = i }
+                    break
+                end
+            end
+        end
+
+        for i = 1, #shown do
+            local dt = bd.diceTiles[i]
+            local pl = shown[i].p
+            local rk = shown[i].rank
+            local isMeRow = FG:IsMe(pl.name)
+            local isWin = (st.phase == FG.PHASE.PAYOUT and (pl.net or 0) > 0)
+            dt.rankTxt:SetText((pl.roll ~= nil) and (((rk == 1) and T:Hex("gold") or T:Hex("muted")) .. "#" .. rk .. "|r") or (T:Hex("muted") .. "·|r"))
+            local r, g, b = FG:GetClassColorRGB(pl.name)
+            dt.nameTxt:SetTextColor(r, g, b, 1)
+            dt.nameTxt:SetText(isMeRow and (T:Hex("gold") .. "YOU|r (" .. FG:FirstName(pl.name) .. ")") or FG:ShortName(pl.name))
+            if pl.roll ~= nil then
+                dt.valTxt:SetText(((rk == 1 or isWin) and T:Hex("gold") or T:Hex("text")) .. tostring(pl.roll) .. "|r")
+            else
+                dt.valTxt:SetText(T:Hex("muted") .. "Waiting|r")
+            end
+            dt._border:SetColor(isWin and T.C.gold or (isMeRow and T.C.emerald or { 1, 1, 1, 0.10 }))
+            dt._border:SetThickness((isWin or isMeRow) and 2 or 1)
+            dt:Show()
+        end
+        return
+    end
+
+    -- Mode A: Capped Games (Blackjack 4, Mount Derby 6, Deathroll 8, Slots 8, Texas Hold'em 9)
+    local seats = G:GetSeatPlayers(false)
+    local rails = G:GetRailPlayers(false)
+    local maxS = G:GetMaxActiveSeats(st.game)
+    local isRace = (st.game == FG.GAMES.RACE)
+    local canLive = G:CanLiveSwitchRailPick()
+    local isPreFlop = (st.phase == FG.PHASE.PLAYING and st.game == FG.GAMES.POKER and canLive)
+    local curTurn = G:GetCurrentTurnPlayer()
+    local isHouseBetBehind = (st.game == FG.GAMES.BLACKJACK or st.game == FG.GAMES.SLOTS)
+
+    -- Bold, crystal-clear Board Header showing YOUR EXACT SIDE BET / TOTE PAYOUT or YOUR SEAT!
+    local isToteGame = (st.game == FG.GAMES.RACE or st.game == FG.GAMES.DEATHROLL)
+    local isSittingOut = (me ~= nil and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT) and me.nextVote == "SKIP")
+    if isSittingOut then
+        bd.title:SetText(T:Hex("amber") .. "SITTING OUT THIS ROUND|r " .. T:Hex("muted") .. "· Click any " .. (isRace and "horse" or "card") .. " to jump back in!|r")
+    elseif isMeRail then
+        local tgt = me.backTarget and G:GetPlayerEntry(me.backTarget) or nil
+        local tgtLabel = tgt and FG:ShortName(tgt.name) or "None"
+        local oddsNote = ""
+        if isRace and tgt then
+            local tIdx = G:GetPlayerSeatIndex(tgt.name) or 1
+            local lc = G:GetRaceLaneColor(tIdx)
+            local mName = (tgt.mountName and tgt.mountName ~= "") and tgt.mountName or G:GetRaceMount(tgt.mountId).name
+            local tote = G:GetSeatToteOdds(tgt.name)
+            tgtLabel = string.format("%s#%d \"%s\"|r", lc.hex, tIdx, mName)
+            if tote.pay > 0 then
+                oddsNote = string.format(" %s· Pays %s (%.1fx)|r %s(Pot %s)|r", T:Hex("gold"), FG:FormatMoneyPlain(tote.pay), tote.mult, T:Hex("muted"), FG:FormatMoneyPlain(tote.pot))
+            end
+        elseif st.game == FG.GAMES.DEATHROLL and tgt then
+            local tote = G:GetSeatToteOdds(tgt.name)
+            tgtLabel = T:Hex("gold") .. tgtLabel .. "|r"
+            if tote.pay > 0 then
+                oddsNote = string.format(" %s· Pays %s (%.1fx)|r", T:Hex("gold"), FG:FormatMoneyPlain(tote.pay), tote.mult)
+            end
+        else
+            tgtLabel = T:Hex("gold") .. tgtLabel .. "|r"
+        end
+        local qSuffix = (me.nextBackTarget and me.nextBackTarget ~= "")
+            and (" " .. T:Hex("azure") .. "· Next: " .. FG:FirstName(me.nextBackTarget) .. "|r") or ""
+        local pref = isPreFlop and (T:Hex("gold") .. "PRE-FLOP SIDE BET:|r ")
+            or (isHouseBetBehind and (T:Hex("emerald") .. "BET BEHIND:|r ") or (T:Hex("emerald") .. "SIDE BET:|r "))
+        bd.title:SetText(pref .. tgtLabel .. oddsNote .. qSuffix)
+    elseif me then
+        local mySeatIdx = G:GetPlayerSeatIndex(me.name) or 1
+        local myBackers = G:GetRailBackers(me.name)
+        local backNote = (#myBackers > 0)
+            and (T:Hex("azure") .. " · " .. #myBackers .. (#myBackers == 1 and " side bettor on YOU" or " side bettors on YOU") .. "|r")
+            or (T:Hex("muted") .. " · " .. #seats .. "/" .. maxS .. (isRace and " racers" or " seats") .. (#rails > 0 and (" · " .. #rails .. " side bettors") or "") .. "|r")
+        bd.title:SetText(T:Hex("gold") .. (isRace and "YOUR LANE #" or "YOUR SEAT #") .. mySeatIdx .. "|r" .. backNote)
+    else
+        bd.title:SetText(string.format("%s%s (%d/%d)|r %s· Click any %s to side bet!|r", T:Hex("text"), isRace and "RACERS" or "ACTIVE SEATS", #seats, maxS, T:Hex("muted"), isRace and "horse" or "seat"))
+    end
+
+    -- Optional Role Toggle Button right on the board header (in Lobby only — Payout is clean results!)
+    local showRoleBtn = (me ~= nil and st.phase == FG.PHASE.LOBBY)
+    if showRoleBtn then
+        if isMeRail then
+            bd.roleBtn:SetVariant(#seats < maxS and "primary" or "secondary")
+            bd.roleBtn:SetLabel(#seats < maxS and "Take Seat" or (maxS .. "/" .. maxS .. " Full"))
+            bd.roleBtn:SetEnabledState(#seats < maxS)
+            bd.roleBtn:SetTooltip("Take Active Seat", #seats < maxS and "Move into an open active seat." or ("All " .. maxS .. " active seats are full. Click any card below to place your side bet!"))
+        else
+            bd.roleBtn:SetVariant("secondary")
+            bd.roleBtn:SetLabel("Side Bet")
+            bd.roleBtn:SetEnabledState(#seats > 1)
+            bd.roleBtn:SetTooltip("Switch to Side Betting", "Give up your active seat and place a side bet on any player instead.")
+        end
+        bd.roleBtn:Show()
+    end
+
+    -- Right status chip
+    bd.subChip:ClearAllPoints()
+    if showRoleBtn then
+        bd.subChip:SetPoint("RIGHT", bd.roleBtn, "LEFT", -6, 0)
+    else
+        bd.subChip:SetPoint("RIGHT", bd, "TOPRIGHT", 0, -11)
+    end
+    local rPot = G:GetRailPotCopper()
+    if st.phase == FG.PHASE.PAYOUT then
+        bd.subChip:SetTone("neutral")
+        bd.subChip:SetText("ROUND RESULTS")
+        bd.subChip:Show()
+    elseif st.game == FG.GAMES.POKER and rPot > 0 then
+        bd.subChip:SetTone("azure")
+        bd.subChip:SetText("SIDE POOL " .. FG:FormatMoneyPlain(rPot) .. " +20% POT")
+        bd.subChip:Show()
+    elseif st.phase == FG.PHASE.LOBBY and (isMeRail or not me) then
+        bd.subChip:SetTone("gold")
+        bd.subChip:SetText(isRace and "CLICK A HORSE TO BET" or "CLICK A CARD TO BET")
+        bd.subChip:Show()
+    elseif isMeRail then
+        bd.subChip:SetTone(canLive and "gold" or "azure")
+        bd.subChip:SetText(canLive and "CLICK A CARD TO BET" or "CLICK TO QUEUE NEXT")
+        bd.subChip:Show()
+    elseif isToteGame and #rails > 0 then
+        bd.subChip:SetTone("gold")
+        bd.subChip:SetText("TOTE POOL " .. FG:FormatMoneyPlain(st.potCopper or 0))
+        bd.subChip:Show()
+    end
+
+    -- Include 1 clickable "+ OPEN SEAT" card whenever an active seat is open in LOBBY!
+    local showOpenSlot = (#seats < maxS) and (st.phase == FG.PHASE.LOBBY)
+    local cnt = math.min(9, #seats + (showOpenSlot and 1 or 0))
+    if cnt == 0 then return end
+    local cols, rows, cardW, cardH, gapX, gapY
+    if cnt <= 4 then
+        cols, rows, cardW, cardH, gapX, gapY = cnt, 1, 154, 158, 8, 0
+    elseif cnt <= 6 then
+        cols, rows, cardW, cardH, gapX, gapY = 3, 2, 208, 76, 8, 8
+    elseif cnt <= 8 then
+        cols, rows, cardW, cardH, gapX, gapY = 4, 2, 154, 76, 8, 8
+    else
+        cols, rows, cardW, cardH, gapX, gapY = 3, 3, 208, 50, 8, 6
+    end
+    local totalGridW = cols * cardW + (cols - 1) * gapX
+    local startX = math.floor((STAGE_W - totalGridW) / 2)
+    local compact = (cardH <= 54)
+
+    for i = 1, cnt do
+        local sc = bd.seatCards[i]
+        local sp = seats[i]
+        local c = (i - 1) % cols
+        local r = math.floor((i - 1) / cols)
+        sc:SetSize(cardW, cardH)
+        sc:ClearAllPoints()
+        sc:SetPoint("TOPLEFT", bd, "TOPLEFT", startX + c * (cardW + gapX), -28 - r * (cardH + gapY))
+
+        if not sp then
+            -- Render "+ OPEN SEAT" Card so players immediately see & click an available seat!
+            local openCount = maxS - #seats
+            local canTake = (not me) or isMeRail
+            sc._isOpenSeat = canTake
+            sc._canClick = canTake
+            sc._targetName = nil
+            sc._isMyBet = false
+            sc._stripe:SetVertexColor(T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], canTake and 0.85 or 0.35)
+            sc._idleBorder = canTake and { T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.55 } or { 1, 1, 1, 0.14 }
+            sc._idleBg = { 0.04, 0.07, 0.06, 0.65 }
+            sc._border:SetColor(sc._idleBorder)
+            sc._border:SetThickness(1)
+            sc._bg:SetVertexColor(sc._idleBg[1], sc._idleBg[2], sc._idleBg[3], sc._idleBg[4])
+            sc._glow:Hide()
+            sc:SetAlpha(1)
+            sc.badge:SetTone("emerald")
+            sc.badge:SetText(openCount .. " OPEN")
+            sc.badge:Show()
+            sc.nameTxt:SetWidth(math.max(66, cardW - sc.badge:GetWidth() - 18))
+            sc.nameTxt:SetText(T:Hex("emerald") .. "+ OPEN " .. (isRace and "LANE" or "SEAT") .. "|r")
+            sc.statusTxt:ClearAllPoints()
+            sc.statusTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, compact and -21 or -24)
+            sc.statusTxt:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -8, compact and -21 or -24)
+            sc.statusTxt:SetText(canTake and (not me and "Click to join table!" or "Click to take this seat!") or "Waiting for player...")
+            sc.backersTxt:ClearAllPoints()
+            sc.backersTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, compact and -34 or -41)
+            sc.backersTxt:SetPoint("BOTTOMRIGHT", sc, "BOTTOMRIGHT", -8, 4)
+            sc.backersTxt:SetText(T:Hex("muted") .. (#seats .. "/" .. maxS .. " filled") .. "|r")
+            sc._ttTitle = "Open " .. (isRace and "Racing Lane" or "Table Seat")
+            sc._ttBody = canTake and "Click to claim this open seat directly!" or (openCount .. " open seat(s) available for raid members to join.")
+            sc:Show()
+        else
+            sc._isOpenSeat = false
+            local isMeSeat = FG:IsMe(sp.name)
+            local isMyBet = (isMeRail and not isSittingOut and me.backTarget == sp.name)
+            local isMyNext = (isMeRail and me.nextBackTarget == sp.name)
+            local isTurn = (st.phase == FG.PHASE.PLAYING and curTurn ~= nil and curTurn.name == sp.name)
+            local isFold = (sp.status == "FOLD" or sp.status == "OUT")
+            local isWin = (st.phase == FG.PHASE.PAYOUT and (sp.net or 0) > 0)
+            -- PAYOUT is a clean read-only results screen (never clickable so winning horses can't falsely show YOU WON!)
+            local canClick = (st.phase ~= FG.PHASE.PAYOUT)
+                and ((isMeRail and not (isPreFlop and sp.status == "FOLD"))
+                    or ((not me) and st.phase == FG.PHASE.LOBBY and not G:IsHost()))
+
+            local cr, cg, cb = FG:GetClassColorRGB(sp.name)
+            local accentRgb = { cr, cg, cb }
+            local titleLine, statusLine
+
+            if isRace then
+                local lc = G:GetRaceLaneColor(i)
+                local mt = G:GetRaceMount(sp.mountId)
+                local mName = (sp.mountName and sp.mountName ~= "") and sp.mountName or mt.name
+                local tote = G:GetSeatToteOdds(sp.name)
+                accentRgb = lc.rgb
+                titleLine = string.format("|T%s:13:13:0:0:64:64:4:60:4:60|t %s#%d %s|r", mt.icon, lc.hex, i, mName)
+                if st.phase == FG.PHASE.PAYOUT then
+                    local net = sp.net or 0
+                    local resStr = (net > 0 and (T:Hex("emerald") .. "WIN +" .. FG:FormatMoneyPlain(net) .. "|r"))
+                        or (sp.resultText and sp.resultText ~= "" and sp.resultText)
+                        or (T:Hex("muted") .. "Finished|r")
+                    statusLine = FG:FirstName(sp.name) .. " · " .. resStr
+                else
+                    local dispPay = (st.phase == FG.PHASE.PLAYING) and tote.curPay or tote.pay
+                    local dispMult = (st.phase == FG.PHASE.PLAYING) and tote.curMult or tote.mult
+                    local toteTag = (dispPay > 0)
+                        and (" · " .. T:Hex("gold") .. string.format("Pays %s (%.1fx)|r", FG:FormatMoneyPlain(dispPay), dispMult)) or ""
+                    statusLine = FG:FirstName(sp.name) .. toteTag
+                end
+            else
+                local hex = string.format("|cFF%02X%02X%02X", math.floor(cr * 255), math.floor(cg * 255), math.floor(cb * 255))
+                titleLine = string.format("%s#%d|r %s%s|r", T:Hex("muted"), i, hex, FG:ShortName(sp.name))
+                if st.phase == FG.PHASE.PAYOUT then
+                    local net = sp.net or 0
+                    statusLine = (net > 0 and (T:Hex("emerald") .. "WIN +" .. FG:FormatMoneyPlain(net) .. "|r"))
+                        or (net < 0 and (T:Hex("crimson") .. "LOSS " .. FG:FormatMoneyPlain(net) .. "|r"))
+                        or (T:Hex("gold") .. (sp.resultText and sp.resultText ~= "" and sp.resultText or "PUSH") .. "|r")
+                elseif st.game == FG.GAMES.DEATHROLL then
+                    local tote = G:GetSeatToteOdds(sp.name)
+                    if sp.status == "OUT" then
+                        statusLine = T:Hex("crimson") .. "Rolled 1 (OUT)|r"
+                    elseif sp.roll then
+                        statusLine = "Rolled " .. T:Hex("gold") .. sp.roll .. "|r" .. (tote.pay > 0 and (" · " .. string.format("%.1fx", tote.mult)) or "")
+                    else
+                        statusLine = (tote.pay > 0) and (T:Hex("gold") .. string.format("Pays %.1fx (%s)|r", tote.mult, FG:FormatMoneyPlain(tote.pay))) or (T:Hex("emerald") .. "Ready|r")
+                    end
+                elseif st.game == FG.GAMES.SLOTS and #(sp.reels or {}) == 3 then
+                    statusLine = G:FormatSlotIconInline(sp.reels[1], 13) .. " " .. G:FormatSlotIconInline(sp.reels[2], 13) .. " " .. G:FormatSlotIconInline(sp.reels[3], 13) .. " " .. (sp.resultText or "")
+                elseif sp.resultText and sp.resultText ~= "" then
+                    statusLine = sp.resultText
+                else
+                    statusLine = (sp.paidBet and (T:Hex("emerald") .. "Ready|r") or (T:Hex("amber") .. "Needs buy-in|r"))
+                end
+            end
+
+            -- Badge priority: YOUR BET > NEXT > YOU > WIN
+            if isMyBet then
+                sc.badge:SetTone(isWin and "solidGold" or "emerald")
+                sc.badge:SetText(isWin and "YOU WON!" or "YOUR BET")
+                sc.badge:Show()
+            elseif isMyNext then
+                sc.badge:SetTone("azure")
+                sc.badge:SetText("NEXT")
+                sc.badge:Show()
+            elseif isMeSeat then
+                sc.badge:SetTone("solidGold")
+                sc.badge:SetText("YOU")
+                sc.badge:Show()
+            elseif isWin then
+                sc.badge:SetTone("gold")
+                sc.badge:SetText("WINNER")
+                sc.badge:Show()
+            else
+                sc.badge:Hide()
+            end
+
+            sc.nameTxt:SetWidth(sc.badge:IsShown() and math.max(66, cardW - sc.badge:GetWidth() - 18) or (cardW - 16))
+            sc.nameTxt:SetText(titleLine)
+
+            -- Side Bettors List (clearly labeled "Side Bets" / "Bet Behind" with YOU highlighted first!)
+            local backers = G:GetRailBackers(sp.name)
+            local maxInline = (cardH >= 140) and 8 or (compact and 2 or 3)
+            local sideLbl = isHouseBetBehind and "Bet Behind" or "Side Bets"
+            local backerStr
+            if #backers == 0 then
+                backerStr = T:Hex("muted") .. (canClick and ("No " .. sideLbl:lower() .. " · Click to bet") or ("No " .. sideLbl:lower())) .. "|r"
+            else
+                local names = {}
+                for b = 1, math.min(maxInline, #backers) do
+                    local bp = backers[b]
+                    if FG:IsMe(bp.name) then
+                        table.insert(names, T:Hex("gold") .. "YOU|r")
+                    else
+                        table.insert(names, FG:FirstName(bp.name))
+                    end
+                end
+                if #backers > maxInline then
+                    table.insert(names, "+" .. (#backers - maxInline))
+                end
+                local bCol = isMyBet and T:Hex("emerald") or T:Hex("azure")
+                backerStr = bCol .. sideLbl .. " (" .. #backers .. "):|r " .. table.concat(names, ", ")
+            end
+
+            if compact then
+                sc.statusTxt:ClearAllPoints()
+                sc.statusTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -21)
+                sc.statusTxt:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -8, -21)
+                sc.statusTxt:SetText(statusLine)
+                sc.backersTxt:ClearAllPoints()
+                sc.backersTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -34)
+                sc.backersTxt:SetPoint("BOTTOMRIGHT", sc, "BOTTOMRIGHT", -8, 3)
+                sc.backersTxt:SetWordWrap(false)
+                sc.backersTxt:SetText(backerStr)
+            else
+                sc.statusTxt:ClearAllPoints()
+                sc.statusTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -24)
+                sc.statusTxt:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -8, -24)
+                sc.statusTxt:SetText(statusLine)
+                sc.backersTxt:ClearAllPoints()
+                sc.backersTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -41)
+                sc.backersTxt:SetPoint("BOTTOMRIGHT", sc, "BOTTOMRIGHT", -8, 6)
+                sc.backersTxt:SetWordWrap(true)
+                sc.backersTxt:SetText(backerStr)
+            end
+
+            sc._targetName = sp.name
+            sc._canClick = canClick
+            sc._isMyBet = isMyBet
+            sc._stripe:SetVertexColor(accentRgb[1], accentRgb[2], accentRgb[3], (isMyBet or isWin) and 1.0 or 0.72)
+
+            if isMyBet then
+                sc._idleBorder = T.C.emerald
+                sc._idleBg = { T.C.emerald[1] * 0.14 + 0.05, T.C.emerald[2] * 0.14 + 0.06, T.C.emerald[3] * 0.14 + 0.09, 0.94 }
+                sc._border:SetColor(T.C.emerald)
+                sc._border:SetThickness(2)
+                sc._bg:SetVertexColor(sc._idleBg[1], sc._idleBg[2], sc._idleBg[3], sc._idleBg[4])
+                sc._glow:SetColor(T.C.emerald, 0.32)
+                sc._glow:Show(false)
+            elseif isMyNext then
+                sc._idleBorder = T.C.azure
+                sc._idleBg = { T.C.azure[1] * 0.12 + 0.05, T.C.azure[2] * 0.12 + 0.06, T.C.azure[3] * 0.12 + 0.09, 0.92 }
+                sc._border:SetColor(T.C.azure)
+                sc._border:SetThickness(2)
+                sc._bg:SetVertexColor(sc._idleBg[1], sc._idleBg[2], sc._idleBg[3], sc._idleBg[4])
+                sc._glow:Hide()
+            elseif isWin then
+                sc._idleBorder = T.C.gold
+                sc._idleBg = { T.C.gold[1] * 0.10 + 0.05, T.C.gold[2] * 0.10 + 0.06, T.C.gold[3] * 0.10 + 0.09, 0.92 }
+                sc._border:SetColor(T.C.gold)
+                sc._border:SetThickness(2)
+                sc._bg:SetVertexColor(sc._idleBg[1], sc._idleBg[2], sc._idleBg[3], sc._idleBg[4])
+                sc._glow:SetColor(T.C.gold, 0.25)
+                sc._glow:Show(false)
+            elseif isMeSeat or isTurn then
+                sc._idleBorder = isTurn and T.C.azure or { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.72 }
+                sc._idleBg = { 0.06, 0.07, 0.11, 0.88 }
+                sc._border:SetColor(sc._idleBorder)
+                sc._border:SetThickness(isTurn and 2 or 1)
+                sc._bg:SetVertexColor(sc._idleBg[1], sc._idleBg[2], sc._idleBg[3], sc._idleBg[4])
+                sc._glow:Hide()
+            else
+                sc._idleBorder = isRace and { accentRgb[1], accentRgb[2], accentRgb[3], 0.42 } or { 1, 1, 1, 0.12 }
+                sc._idleBg = { 0.05, 0.06, 0.09, 0.84 }
+                sc._border:SetColor(sc._idleBorder)
+                sc._border:SetThickness(1)
+                sc._bg:SetVertexColor(sc._idleBg[1], sc._idleBg[2], sc._idleBg[3], sc._idleBg[4])
+                sc._glow:Hide()
+            end
+            sc:SetAlpha((isFold and not isMyBet) and 0.56 or 1.0)
+
+            -- Full Hover Tooltip showing EVERY backer's full name & live payout!
+            sc._ttTitle = (isRace and "Lane #" or "Seat #") .. i .. " — " .. FG:ShortName(sp.name)
+            local ttLines = {}
+            if isToteGame then
+                local tote = G:GetSeatToteOdds(sp.name)
+                if tote.pay > 0 then
+                    table.insert(ttLines, string.format("Live Tote Payout: %s (%.1fx) if #%d wins!", FG:FormatMoneyPlain(tote.pay), tote.mult, i))
+                end
+            elseif st.game == FG.GAMES.POKER then
+                table.insert(ttLines, "Side Bettors backing the winner split all Side Bets + 20% of the Main Pot!")
+            elseif isHouseBetBehind then
+                table.insert(ttLines, "Bet Behind mirrors this seat's payout directly against the House!")
+            end
+            if #backers > 0 then
+                local fullNames = {}
+                for b = 1, #backers do
+                    table.insert(fullNames, FG:IsMe(backers[b].name) and "YOU" or FG:ShortName(backers[b].name))
+                end
+                table.insert(ttLines, sideLbl .. " (" .. #backers .. "): " .. table.concat(fullNames, ", "))
+            else
+                table.insert(ttLines, "No side bettors backing this seat yet.")
+            end
+            if canClick then
+                table.insert(ttLines, canLive
+                    and (isPreFlop and "Click to switch your live Pre-Flop side bet here!" or "Click to place your side bet here!")
+                    or "Click to queue this seat as your side bet for next round!")
+            end
+            sc._ttBody = table.concat(ttLines, "\n")
+            sc:Show()
+        end
+    end
 end
 
 ---------------------------------------------------------------------
@@ -1235,21 +2214,19 @@ function UI:BuildStageLobby(parent)
     end)
     railBar.roleBtn = rbRoleBtn
 
-    local rbPickBtn = T:Button(railBar, "gold", "S", "Switch Pick", { width = 86, height = 24 })
+    local rbPickBtn = T:Button(railBar, "gold", "S", "Pick Seat...", { width = 88, height = 24 })
     rbPickBtn:SetPoint("RIGHT", rbRoleBtn, "LEFT", -6, 0)
-    rbPickBtn:SetScript("OnClick", function()
+    rbPickBtn:SetScript("OnClick", function(selfBtn)
         FG:PlaySound("CLICK")
-        local meP = FG.Games:GetMyPlayerEntry()
-        local seats = FG.Games:GetSeatPlayers(false)
-        if not meP or #seats == 0 then return end
-        local curIdx = 0
-        for idx = 1, #seats do
-            if seats[idx].name == meP.backTarget then curIdx = idx; break end
+        if self.railPickPopover then
+            if self.railPickPopover:IsShown() then
+                self.railPickPopover:Hide()
+            else
+                self.railPickPopover:OpenFor(selfBtn)
+            end
         end
-        local nextSeat = seats[(curIdx % #seats) + 1]
-        if nextSeat then FG.Games:RequestSetRailTarget(nextSeat.name) end
     end)
-    rbPickBtn:SetTooltip("Switch Bet-Behind Pick", "Cycle which seated player you are backing on the Rail.")
+    rbPickBtn:SetTooltip("Choose Player to Back", "Open the full list of seated players and click who you want to back directly (or click Back on any player in the roster below!).")
     rbPickBtn:Hide()
     railBar.pickBtn = rbPickBtn
 
@@ -1846,62 +2823,34 @@ function UI:BuildStageLobby(parent)
     end)
     self.raceRoleToggleBtn = rRoleBtn
 
-    -- 6 Clickable Trackside Bet Tiles (2x3 grid, shown when player is on the Rail!)
+    -- Clean Side Bettor Tote Guide inside right card (shown when on Rail — NO duplicate 6-tile grid above the board!)
+    local rGuide = CreateFrame("Frame", nil, rPickCard)
+    rGuide:SetSize(302, 130)
+    rGuide:SetPoint("TOPLEFT", rPickCard, "TOPLEFT", 10, -30)
+    T:Fill(rGuide, { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.08 }, "BACKGROUND", -4, 1)
+    T:Border(rGuide, { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.35 }, 1, 1)
+
+    local rgTitle = rGuide:CreateFontString(nil, "OVERLAY")
+    rgTitle:SetFontObject(T.F.h2)
+    rgTitle:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+    rgTitle:SetPoint("TOPLEFT", rGuide, "TOPLEFT", 12, -12)
+    rgTitle:SetWidth(278)
+    rgTitle:SetJustifyH("LEFT")
+    rgTitle:SetText("Derby Tote Side Betting")
+    rGuide.title = rgTitle
+
+    local rgBody = rGuide:CreateFontString(nil, "OVERLAY")
+    rgBody:SetFontObject(T.F.body)
+    rgBody:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+    rgBody:SetPoint("TOPLEFT", rgTitle, "BOTTOMLEFT", 0, -8)
+    rgBody:SetWidth(278)
+    rgBody:SetJustifyH("LEFT")
+    rgBody:SetText("Click any of the 6 color-coded horse cards below to place your side bet!\n\nWinning horse + its side bettors split the entire Derby pool — pick an underdog for huge 5x-15x payouts!")
+    rGuide.body = rgBody
+
+    rGuide:Hide()
+    self.raceRailGuide = rGuide
     self.raceRailTiles = {}
-    for idx = 1, 6 do
-        local col = (idx - 1) % 2
-        local row = math.floor((idx - 1) / 2)
-        local rTile = CreateFrame("Button", nil, rPickCard)
-        rTile:SetSize(148, 38)
-        rTile:SetPoint("TOPLEFT", rPickCard, "TOPLEFT", 10 + col * 154, -28 - row * 42)
-        rTile._bg = T:Fill(rTile, T.C.inset, "BACKGROUND", -4, 1)
-        rTile._border = T:Border(rTile, T.C.line2, 1, 1)
-        rTile._glow = T:Glow(rTile, T.C.emerald, 2, 0.25)
-
-        local ric = rTile:CreateTexture(nil, "ARTWORK")
-        ric:SetSize(24, 24)
-        ric:SetPoint("LEFT", rTile, "LEFT", 6, 0)
-        ric:SetTexCoord(0.08, 0.92, 0.08, 0.92)
-        rTile.icon = ric
-
-        local rTop = rTile:CreateFontString(nil, "OVERLAY")
-        rTop:SetFontObject(T.F.small)
-        rTop:SetPoint("TOPLEFT", ric, "TOPRIGHT", 6, 1)
-        rTop:SetPoint("TOPRIGHT", rTile, "TOPRIGHT", -6, -5)
-        rTop:SetJustifyH("LEFT")
-        rTop:SetWordWrap(false)
-        rTile.topTxt = rTop
-
-        local rSub = rTile:CreateFontString(nil, "OVERLAY")
-        rSub:SetFontObject(T.F.small)
-        rSub:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
-        rSub:SetPoint("BOTTOMLEFT", ric, "BOTTOMRIGHT", 6, -1)
-        rSub:SetPoint("BOTTOMRIGHT", rTile, "BOTTOMRIGHT", -6, 5)
-        rSub:SetJustifyH("LEFT")
-        rSub:SetWordWrap(false)
-        rTile.subTxt = rSub
-
-        rTile:SetScript("OnEnter", function(selfT)
-            if not selfT._selected and selfT._laneRgb then
-                selfT._border:SetColor({ selfT._laneRgb[1], selfT._laneRgb[2], selfT._laneRgb[3], 0.92 })
-                selfT._bg:SetVertexColor(T.C.bg3[1], T.C.bg3[2], T.C.bg3[3], 1)
-            end
-        end)
-        rTile:SetScript("OnLeave", function(selfT)
-            if not selfT._selected and selfT._laneRgb then
-                selfT._border:SetColor({ selfT._laneRgb[1], selfT._laneRgb[2], selfT._laneRgb[3], 0.40 })
-                selfT._bg:SetVertexColor(T.C.inset[1], T.C.inset[2], T.C.inset[3], 1)
-            end
-        end)
-        rTile:SetScript("OnClick", function(selfT)
-            if selfT._targetName then
-                FG:PlaySound("CLICK")
-                FG.Games:RequestSetRailTarget(selfT._targetName)
-            end
-        end)
-        rTile:Hide()
-        self.raceRailTiles[idx] = rTile
-    end
 
     self.raceMountTiles = {}
     for idx = 1, #FG.Games.RACE_MOUNTS do
@@ -1973,22 +2922,127 @@ function UI:BuildStageLobby(parent)
     rPlayerFoot:SetText("All mounts race at equal odds · 1st place takes pot!")
     self.raceLobbyFoot = rPlayerFoot
 
+    -- Tug of War Lobby Container (3D Player Models on Crimson vs Azure + Even-Teams Balance Strip!)
+    local tLob = CreateFrame("Frame", nil, p)
+    tLob:SetSize(STAGE_W, 198)
+    tLob:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -38)
+    tLob:Hide()
+    self.lobbyTug = tLob
+
+    local tArena = CreateFrame("Frame", nil, tLob)
+    tArena:SetSize(STAGE_W, 152)
+    tArena:SetPoint("TOPLEFT", tLob, "TOPLEFT", 0, 0)
+    T:Fill(tArena, { 0.03, 0.04, 0.06, 0.84 }, "BACKGROUND", -6, 1)
+    T:Border(tArena, T.C.line2, 1, 1)
+    local tWashL = tArena:CreateTexture(nil, "BACKGROUND", nil, -5)
+    tWashL:SetPoint("TOPLEFT", tArena, "TOPLEFT", 1, -1)
+    tWashL:SetPoint("BOTTOMLEFT", tArena, "BOTTOMLEFT", 1, 1)
+    tWashL:SetWidth(318)
+    T:Gradient(tWashL, "HORIZONTAL", { T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.16 }, { T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.01 })
+    local tWashR = tArena:CreateTexture(nil, "BACKGROUND", nil, -5)
+    tWashR:SetPoint("TOPRIGHT", tArena, "TOPRIGHT", -1, -1)
+    tWashR:SetPoint("BOTTOMRIGHT", tArena, "BOTTOMRIGHT", -1, 1)
+    tWashR:SetWidth(318)
+    T:Gradient(tWashR, "HORIZONTAL", { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.01 }, { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.16 })
+
+    local tPitLine = tArena:CreateTexture(nil, "BACKGROUND", nil, -3)
+    tPitLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    tPitLine:SetSize(2, 146)
+    tPitLine:SetPoint("CENTER", tArena, "CENTER", 0, 0)
+    tPitLine:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.35)
+
+    local tRope = tArena:CreateTexture(nil, "BACKGROUND", nil, -2)
+    tRope:SetTexture("Interface\\Buttons\\WHITE8X8")
+    tRope:SetSize(480, 5)
+    tRope:SetPoint("CENTER", tArena, "CENTER", 0, -10)
+    tRope:SetVertexColor(0.84, 0.68, 0.36, 0.85)
+
+    local tKnot = tArena:CreateTexture(nil, "BACKGROUND", nil, -1)
+    tKnot:SetTexture("Interface\\Buttons\\WHITE8X8")
+    tKnot:SetSize(10, 22)
+    tKnot:SetPoint("CENTER", tRope, "CENTER", 0, 0)
+    tKnot:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 1)
+
+    self.lobbyTugModels = { {}, {} }
+    local baseLobLvl = tArena:GetFrameLevel() or 1
+    for side = 1, 2 do
+        for k = 1, 4 do
+            local m = CreateFrame("PlayerModel", nil, tArena)
+            m:SetSize(86, 118)
+            m:EnableMouse(false)
+            m:SetFrameLevel(baseLobLvl + 2 + k)
+            local xOff = (side == 1) and (-66 - (k - 1) * 58) or (66 + (k - 1) * 58)
+            m:SetPoint("CENTER", tArena, "CENTER", xOff, -6)
+            m:Hide()
+            local fb = tArena:CreateTexture(nil, "ARTWORK")
+            fb:SetSize(34, 34)
+            fb:SetPoint("CENTER", m, "CENTER", 0, 0)
+            fb:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            fb:Hide()
+            m._fb = fb
+            self.lobbyTugModels[side][k] = m
+        end
+    end
+
+    local tLobOv = CreateFrame("Frame", nil, tArena)
+    tLobOv:SetAllPoints()
+    tLobOv:EnableMouse(false)
+    tLobOv:SetFrameLevel(baseLobLvl + 12)
+    local tl1 = tLobOv:CreateFontString(nil, "OVERLAY")
+    tl1:SetFontObject(T.F.h2o)
+    tl1:SetPoint("TOPLEFT", tLobOv, "TOPLEFT", 12, -8)
+    tl1:SetText(T:Hex("crimson") .. "TEAM CRIMSON|r")
+    self.lobbyTugTitle1 = tl1
+
+    local tl2 = tLobOv:CreateFontString(nil, "OVERLAY")
+    tl2:SetFontObject(T.F.h2o)
+    tl2:SetPoint("TOPRIGHT", tLobOv, "TOPRIGHT", -12, -8)
+    tl2:SetText(T:Hex("azure") .. "TEAM AZURE|r")
+    self.lobbyTugTitle2 = tl2
+
+    local tVs = T:Chip(tLobOv, "VS", "gold", { height = 20, font = T.F.button })
+    tVs:SetPoint("TOP", tLobOv, "TOP", 0, -6)
+    self.lobbyTugVsChip = tVs
+
+    local tBalBar = CreateFrame("Frame", nil, tLob)
+    tBalBar:SetSize(STAGE_W, 38)
+    tBalBar:SetPoint("BOTTOMLEFT", tLob, "BOTTOMLEFT", 0, 0)
+    tBalBar._fill = T:Fill(tBalBar, { 0.04, 0.06, 0.08, 0.85 }, "BACKGROUND", -5, 1)
+    tBalBar._border = T:Border(tBalBar, T.C.line2, 1, 1)
+    local tBalTxt = tBalBar:CreateFontString(nil, "OVERLAY")
+    tBalTxt:SetFontObject(T.F.h2)
+    tBalTxt:SetPoint("LEFT", tBalBar, "LEFT", 12, 0)
+    tBalTxt:SetWidth(468)
+    tBalTxt:SetJustifyH("LEFT")
+    tBalTxt:SetWordWrap(false)
+    tBalBar.text = tBalTxt
+    self.lobbyTugBalBar = tBalBar
+
+    local tRakeSeg = T:Segmented(tBalBar, 126, 22, {
+        { id = 0, label = "0%" },
+        { id = 2, label = "2%" },
+        { id = 5, label = "5%" },
+    }, function(val) FG.Games:SetLobbyOption("pvpRakePct", val) end, { gold = true, font = T.F.label })
+    tRakeSeg:SetPoint("RIGHT", tBalBar, "RIGHT", -10, 0)
+    self.tugRakeSeg = tRakeSeg
+
     p:Hide()
 end
 
 ---------------------------------------------------------------------
--- Stage 3B: Blackjack Felt Stage
+-- Stage 3B: Unified Full-Felt Blackjack Stage (640 x 432 — click seats directly!)
 ---------------------------------------------------------------------
-function UI:BuildStageBlackjack(parent)
+function UI:BuildStageBlackjack(cardParent)
     local T = FG.Theme
-    local p = CreateFrame("Frame", nil, parent)
-    p:SetAllPoints()
+    local p = CreateFrame("Frame", nil, cardParent)
+    p:SetSize(STAGE_W, 432)
+    p:SetPoint("TOPLEFT", cardParent, "TOPLEFT", 16, -12)
     self.stageBlackjack = p
 
     local dLbl = p:CreateFontString(nil, "OVERLAY")
     dLbl:SetFontObject(T.F.label)
     dLbl:SetTextColor(1, 1, 1, 0.55)
-    dLbl:SetPoint("TOP", p, "TOP", 0, 0)
+    dLbl:SetPoint("TOP", p, "TOP", 0, -2)
     dLbl:SetText("DEALER")
 
     self.bjDealerCards = {}
@@ -2001,38 +3055,38 @@ function UI:BuildStageBlackjack(parent)
 
     local feltPrint = p:CreateFontString(nil, "OVERLAY")
     feltPrint:SetFontObject(T.F.label)
-    feltPrint:SetTextColor(1, 1, 1, 0.22)
-    feltPrint:SetPoint("TOP", p, "TOP", 0, -90)
+    feltPrint:SetTextColor(1, 1, 1, 0.25)
+    feltPrint:SetPoint("TOP", p, "TOP", 0, -96)
     feltPrint:SetJustifyH("CENTER")
     self.bjFeltPrint = feltPrint
 
-    -- 4 Seat plates (148 x 114, gap 10)
+    -- 4 Interactive Full-Height Seat Plates (154 x 244, gap 8 — shows cards, result, AND Side Bets right on the table!)
     self.bjSeats = {}
     for s = 1, 4 do
-        local plate = CreateFrame("Frame", nil, p)
-        plate:SetSize(148, 114)
+        local plate = CreateFrame("Button", nil, p)
+        plate:SetSize(154, 244)
         plate._fill = T:Fill(plate, T.C.plate, "BACKGROUND", -5, 1)
-        plate._border = T:Border(plate, { 1, 1, 1, 0.08 }, 1, 1)
+        plate._border = T:Border(plate, { 1, 1, 1, 0.10 }, 1, 1)
         plate._glow = T:Glow(plate, T.C.emerald, 3, 0.30)
 
         local hdrBg = plate:CreateTexture(nil, "BACKGROUND", nil, -4)
         hdrBg:SetTexture("Interface\\Buttons\\WHITE8X8")
         hdrBg:SetPoint("TOPLEFT", plate, "TOPLEFT", 1, -1)
         hdrBg:SetPoint("TOPRIGHT", plate, "TOPRIGHT", -1, -1)
-        hdrBg:SetHeight(22)
-        hdrBg:SetVertexColor(0, 0, 0, 0.16)
+        hdrBg:SetHeight(24)
+        hdrBg:SetVertexColor(0, 0, 0, 0.22)
         plate._hdrBg = hdrBg
 
         local nameTxt = plate:CreateFontString(nil, "OVERLAY")
         nameTxt:SetFontObject(T.F.small)
-        nameTxt:SetPoint("TOPLEFT", plate, "TOPLEFT", 8, -5)
+        nameTxt:SetPoint("TOPLEFT", plate, "TOPLEFT", 8, -6)
         nameTxt:SetWidth(94)
         nameTxt:SetJustifyH("LEFT")
         nameTxt:SetWordWrap(false)
         plate.nameTxt = nameTxt
 
         local tagChip = T:Chip(plate, "YOU", "solidGold", { height = 15 })
-        tagChip:SetPoint("TOPRIGHT", plate, "TOPRIGHT", -5, -4)
+        tagChip:SetPoint("TOPRIGHT", plate, "TOPRIGHT", -5, -5)
         tagChip:Hide()
         plate.tagChip = tagChip
 
@@ -2041,13 +3095,120 @@ function UI:BuildStageBlackjack(parent)
             plate.cards[c] = CreatePlayingCard(plate, "M")
         end
 
-        local footChip = T:Chip(plate, "", "neutral", { height = 18, rawCase = true })
-        footChip:SetPoint("BOTTOM", plate, "BOTTOM", 0, 6)
+        local footChip = T:Chip(plate, "", "neutral", { height = 19, rawCase = true })
+        footChip:SetPoint("TOP", plate, "TOP", 0, -114)
         plate.footChip = footChip
+
+        local sDiv = T:Line(plate, true, 138, { 1, 1, 1, 0.10 })
+        sDiv:SetPoint("TOP", plate, "TOP", 0, -142)
+        plate.sDiv = sDiv
+
+        local sideHdr = plate:CreateFontString(nil, "OVERLAY")
+        sideHdr:SetFontObject(T.F.label)
+        sideHdr:SetPoint("TOPLEFT", plate, "TOPLEFT", 8, -149)
+        sideHdr:SetWidth(138)
+        sideHdr:SetJustifyH("LEFT")
+        plate.sideHdr = sideHdr
+
+        local sideList = plate:CreateFontString(nil, "OVERLAY")
+        sideList:SetFontObject(T.F.small)
+        sideList:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+        sideList:SetPoint("TOPLEFT", plate, "TOPLEFT", 8, -165)
+        sideList:SetPoint("BOTTOMRIGHT", plate, "BOTTOMRIGHT", -8, 8)
+        sideList:SetJustifyH("LEFT")
+        sideList:SetJustifyV("TOP")
+        sideList:SetWordWrap(true)
+        plate.sideList = sideList
+
+        local openTxt = plate:CreateFontString(nil, "OVERLAY")
+        openTxt:SetFontObject(T.F.h2)
+        openTxt:SetTextColor(T.C.emeraldText[1], T.C.emeraldText[2], T.C.emeraldText[3], 1)
+        openTxt:SetPoint("CENTER", plate, "CENTER", 0, 8)
+        openTxt:SetText("+ OPEN SEAT")
+        openTxt:Hide()
+        plate.openTxt = openTxt
+
+        local openSub = plate:CreateFontString(nil, "OVERLAY")
+        openSub:SetFontObject(T.F.small)
+        openSub:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+        openSub:SetPoint("TOP", openTxt, "BOTTOM", 0, -6)
+        openSub:SetWidth(136)
+        openSub:SetJustifyH("CENTER")
+        openSub:Hide()
+        plate.openSub = openSub
+
+        plate:SetScript("OnEnter", function(selfP)
+            if selfP._canClick and not selfP._isMyBet then
+                selfP._border:SetColor({ T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.95 })
+            end
+            if selfP._ttTitle then
+                GameTooltip:SetOwner(selfP, "ANCHOR_TOP")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(selfP._ttTitle, 1, 0.92, 0.72)
+                if selfP._ttBody then GameTooltip:AddLine(selfP._ttBody, 0.82, 0.86, 0.92, true) end
+                GameTooltip:Show()
+            end
+        end)
+        plate:SetScript("OnLeave", function(selfP)
+            if selfP._idleBorder and not selfP._isMyBet then
+                selfP._border:SetColor(selfP._idleBorder)
+            end
+            GameTooltip:Hide()
+        end)
+        plate:SetScript("OnClick", function(selfP)
+            if selfP._isOpenSeat then
+                FG:PlaySound("CLICK")
+                local meP = FG.Games:GetMyPlayerEntry()
+                if not meP then
+                    FG.Games:RequestJoin()
+                elseif meP.role == "RAIL" then
+                    FG.Games:RequestToggleRole(false)
+                end
+            elseif selfP._canClick and selfP._targetName then
+                FG:PlaySound("CLICK")
+                FG.Games:RequestSetRailTarget(selfP._targetName)
+            end
+        end)
 
         plate:Hide()
         self.bjSeats[s] = plate
     end
+
+    -- Bottom Unified Blackjack Bet-Behind Status Strip (640 x 44 at bottom of felt!)
+    local bBar = CreateFrame("Frame", nil, p)
+    bBar:SetSize(STAGE_W, 44)
+    bBar:SetPoint("BOTTOM", p, "BOTTOM", 0, 4)
+    T:Fill(bBar, { 0.03, 0.05, 0.05, 0.72 }, "BACKGROUND", -5, 1)
+    T:Border(bBar, { 1, 1, 1, 0.12 }, 1, 1)
+
+    local bTitle = bBar:CreateFontString(nil, "OVERLAY")
+    bTitle:SetFontObject(T.F.h2)
+    bTitle:SetPoint("TOPLEFT", bBar, "TOPLEFT", 12, -7)
+    bTitle:SetWidth(480)
+    bTitle:SetJustifyH("LEFT")
+    bTitle:SetWordWrap(false)
+    bBar.title = bTitle
+
+    local bSub = bBar:CreateFontString(nil, "OVERLAY")
+    bSub:SetFontObject(T.F.small)
+    bSub:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+    bSub:SetPoint("BOTTOMLEFT", bBar, "BOTTOMLEFT", 12, 7)
+    bSub:SetWidth(480)
+    bSub:SetJustifyH("LEFT")
+    bSub:SetWordWrap(false)
+    bBar.sub = bSub
+
+    local bRole = T:Button(bBar, "secondary", "S", "Side Bet", { width = 94, height = 24 })
+    bRole:SetPoint("RIGHT", bBar, "RIGHT", -10, 0)
+    bRole:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        local meP = FG.Games:GetMyPlayerEntry()
+        if not meP then return end
+        FG.Games:RequestToggleRole(meP.role ~= "RAIL")
+    end)
+    bRole:Hide()
+    bBar.roleBtn = bRole
+    self.bjBottomBar = bBar
 
     p:Hide()
 end
@@ -2061,14 +3222,21 @@ function UI:BuildStageHoldem(parent)
     p:SetAllPoints()
     self.stageHoldem = p
 
-    -- Up to 4 opponent seats (152 x 50) + overflow stub (+N)
+    -- Up to 4 opponent seats (152 x 50, clickable by Side Bettors!) + overflow stub (+N)
     self.pokerOppSeats = {}
     for i = 1, 4 do
-        local seat = CreateFrame("Frame", nil, p)
+        local seat = CreateFrame("Button", nil, p)
         seat:SetSize(152, 50)
         seat._fill = T:Fill(seat, T.C.plate, "BACKGROUND", -5, 1)
         seat._border = T:Border(seat, { 1, 1, 1, 0.08 }, 1, 1)
         seat._glow = T:Glow(seat, T.C.azure, 2, 0.25)
+        seat:SetScript("OnClick", function(selfS)
+            local meP = FG.Games and FG.Games:GetMyPlayerEntry()
+            if meP and meP.role == "RAIL" and selfS._targetName then
+                FG:PlaySound("CLICK")
+                FG.Games:RequestSetRailTarget(selfS._targetName)
+            end
+        end)
 
         seat.cards = { CreatePlayingCard(seat, "S"), CreatePlayingCard(seat, "S") }
         seat.cards[1]:SetPoint("LEFT", seat, "LEFT", 6, 0)
@@ -2213,43 +3381,110 @@ function UI:BuildStageDice(parent)
     self.dicePotStat:SetWidth(140)
     self.dicePotStat:SetPoint("TOPRIGHT", p, "TOPRIGHT", -4, 0)
 
-    -- Center Readout Box (216 x 88)
+    -- Prominent "YOUR TURN TO ROLL!" Alert Banner (impossible to miss in 40-man High Roll & Deathroll!)
+    local turnBanner = CreateFrame("Frame", nil, p)
+    turnBanner:SetSize(356, 24)
+    turnBanner:SetPoint("TOP", p, "TOP", 0, -22)
+    T:Fill(turnBanner, { T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.20 }, "BACKGROUND", -4, 1)
+    T:Border(turnBanner, T.C.emerald, 1, 1)
+    turnBanner._glow = T:Glow(turnBanner, T.C.emerald, 2, 0.35)
+    local tbTxt = turnBanner:CreateFontString(nil, "OVERLAY")
+    tbTxt:SetFontObject(T.F.h2)
+    tbTxt:SetTextColor(T.C.emeraldText[1], T.C.emeraldText[2], T.C.emeraldText[3], 1)
+    tbTxt:SetPoint("CENTER")
+    tbTxt:SetText("YOUR TURN TO ROLL — CLICK ROLL BELOW!")
+    turnBanner.text = tbTxt
+    turnBanner:Hide()
+    self.diceYourTurnBanner = turnBanner
+
+    -- Left 3D Roller Character Spotlight (154 x 116 — shows each player's 3D model stepping up to roll!)
+    local rCard = CreateFrame("Frame", nil, p)
+    rCard:SetSize(154, 116)
+    rCard:SetPoint("TOPLEFT", p, "TOPLEFT", 0, -48)
+    T:Fill(rCard, { 0.03, 0.04, 0.06, 0.88 }, "BACKGROUND", -6, 1)
+    rCard._border = T:Border(rCard, T.C.line2, 1, 1)
+    local rFloor = rCard:CreateTexture(nil, "BACKGROUND", nil, -4)
+    rFloor:SetSize(110, 18)
+    rFloor:SetPoint("BOTTOM", rCard, "BOTTOM", 0, 18)
+    rFloor:SetTexture("Interface\\Buttons\\WHITE8X8")
+    rFloor:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.16)
+    T:Circle(rFloor)
+    rCard._floor = rFloor
+
+    local rMdl = CreateFrame("PlayerModel", nil, rCard)
+    rMdl:SetSize(144, 102)
+    rMdl:SetPoint("TOP", rCard, "TOP", 0, -2)
+    rMdl:EnableMouse(false)
+    local rFb = rCard:CreateTexture(nil, "ARTWORK")
+    rFb:SetSize(38, 38)
+    rFb:SetPoint("CENTER", rMdl, "CENTER", 0, 2)
+    rFb:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+    rFb:Hide()
+    rMdl._fb = rFb
+    self.diceRollerCard = rCard
+    self.diceRollerModel = rMdl
+
+    local rNameBg = CreateFrame("Frame", nil, rCard)
+    rNameBg:SetSize(152, 20)
+    rNameBg:SetPoint("BOTTOM", rCard, "BOTTOM", 0, 1)
+    rNameBg:SetFrameLevel((rMdl:GetFrameLevel() or 1) + 4)
+    T:Fill(rNameBg, { 0.02, 0.03, 0.05, 0.86 }, "BACKGROUND", -4, 0)
+    local rNameTxt = rNameBg:CreateFontString(nil, "OVERLAY")
+    rNameTxt:SetFontObject(T.F.small)
+    rNameTxt:SetPoint("LEFT", rNameBg, "LEFT", 6, 0)
+    rNameTxt:SetPoint("RIGHT", rNameBg, "RIGHT", -6, 0)
+    rNameTxt:SetJustifyH("CENTER")
+    rNameTxt:SetWordWrap(false)
+    rNameTxt:SetText("Waiting for roller...")
+    self.diceRollerNameTxt = rNameTxt
+
+    -- Center 3D Tumbling Dice Table Felt (276 x 116)
+    local felt = CreateFrame("Frame", nil, p)
+    felt:SetSize(276, 116)
+    felt:SetPoint("LEFT", rCard, "RIGHT", 6, 0)
+    T:Fill(felt, { 0.03, 0.08, 0.06, 0.86 }, "BACKGROUND", -6, 1)
+    T:Border(felt, { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.22 }, 1, 1)
+    local feltLine = T:Line(felt, true, 240, { 1, 1, 1, 0.08 })
+    feltLine:SetPoint("BOTTOM", felt, "BOTTOM", 0, 22)
+    self.diceFelt = felt
+
+    -- Twin 3D-Beveled Tumbling Ivory Dice inside the felt track!
+    self.visualDie1 = CreateVisualDie(felt)
+    self.visualDie1:SetPoint("CENTER", felt, "CENTER", -42, 4)
+    self:SetDieFace(self.visualDie1, 6)
+
+    self.visualDie2 = CreateVisualDie(felt)
+    self.visualDie2:SetPoint("CENTER", felt, "CENTER", 42, -4)
+    self:SetDieFace(self.visualDie2, 6)
+
+    -- Right Roll Result Readout Box (198 x 116)
     local box = CreateFrame("Frame", nil, p)
-    box:SetSize(216, 88)
-    box:SetPoint("TOP", p, "TOP", 0, -48)
+    box:SetSize(198, 116)
+    box:SetPoint("LEFT", felt, "RIGHT", 6, 0)
     T:Fill(box, T.C.inset, "BACKGROUND", -5, 1)
     box._border = T:Border(box, T.C.line2, 1, 1)
     box._glow = T:Glow(box, T.C.crimson, 3, 0.35)
 
     local numTxt = box:CreateFontString(nil, "OVERLAY")
     numTxt:SetFontObject(T.F.display)
-    numTxt:SetPoint("TOP", box, "TOP", 0, -14)
+    numTxt:SetPoint("TOP", box, "TOP", 0, -24)
     numTxt:SetText("1 - 1000")
     self.diceRollNumTxt = numTxt
 
     local whoTxt = box:CreateFontString(nil, "OVERLAY")
     whoTxt:SetFontObject(T.F.small)
     whoTxt:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
-    whoTxt:SetPoint("BOTTOM", box, "BOTTOM", 0, 12)
-    whoTxt:SetWidth(200)
+    whoTxt:SetPoint("BOTTOM", box, "BOTTOM", 0, 16)
+    whoTxt:SetWidth(184)
     whoTxt:SetJustifyH("CENTER")
     whoTxt:SetWordWrap(false)
     self.diceRollWhoTxt = whoTxt
     self.diceRollBox = box
 
-    -- Twin Ivory Dice at center +- 168
-    self.visualDie1 = CreateVisualDie(p)
-    self.visualDie1:SetPoint("CENTER", box, "CENTER", -168, 0)
-    self:SetDieFace(self.visualDie1, 6)
-
-    self.visualDie2 = CreateVisualDie(p)
-    self.visualDie2:SetPoint("CENTER", box, "CENTER", 168, 0)
-    self:SetDieFace(self.visualDie2, 6)
-
     -- Bottom Info Strip (pooled chips — zero pipe strings!)
     local stripLbl = p:CreateFontString(nil, "OVERLAY")
     stripLbl:SetFontObject(T.F.label)
-    stripLbl:SetPoint("TOP", p, "TOP", 0, -156)
+    stripLbl:SetPoint("TOP", p, "TOP", 0, -172)
     stripLbl:SetText("LEADERS")
     self.diceStripLbl = stripLbl
 
@@ -2958,6 +4193,197 @@ function UI:BuildStageRace(parent)
 end
 
 ---------------------------------------------------------------------
+-- Stage 3H: 3D Raid Tug of War Live Stage (Even Teams · Spam A & D!)
+---------------------------------------------------------------------
+function UI:BuildStageTug(parent)
+    local T = FG.Theme
+    local p = CreateFrame("Frame", nil, parent)
+    p:SetAllPoints()
+    self.stageTug = p
+
+    -- Top 3D Rope Arena (640 x 168)
+    local arena = CreateFrame("Frame", nil, p)
+    arena:SetSize(STAGE_W, 168)
+    arena:SetPoint("TOPLEFT", p, "TOPLEFT", 0, 0)
+    T:Fill(arena, { 0.03, 0.04, 0.06, 0.90 }, "BACKGROUND", -6, 1)
+    arena._border = T:Border(arena, T.C.line2, 1, 1)
+    arena._glow = T:Glow(arena, T.C.gold, 3, 0.32)
+    self.tugArena = arena
+
+    -- Pit Hazard Zones on Left & Right Edges
+    local pitL = arena:CreateTexture(nil, "BACKGROUND", nil, -5)
+    pitL:SetPoint("TOPLEFT", arena, "TOPLEFT", 1, -1)
+    pitL:SetPoint("BOTTOMLEFT", arena, "BOTTOMLEFT", 1, 1)
+    pitL:SetWidth(96)
+    T:Gradient(pitL, "HORIZONTAL", { T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.34 }, { T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.02 })
+
+    local pitR = arena:CreateTexture(nil, "BACKGROUND", nil, -5)
+    pitR:SetPoint("TOPRIGHT", arena, "TOPRIGHT", -1, -1)
+    pitR:SetPoint("BOTTOMRIGHT", arena, "BOTTOMRIGHT", -1, 1)
+    pitR:SetWidth(96)
+    T:Gradient(pitR, "HORIZONTAL", { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.02 }, { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.34 })
+
+    -- Center Pit Hazard Line (x = 320)
+    local midLine = arena:CreateTexture(nil, "BACKGROUND", nil, -4)
+    midLine:SetTexture("Interface\\Buttons\\WHITE8X8")
+    midLine:SetSize(2, 162)
+    midLine:SetPoint("CENTER", arena, "CENTER", 0, 0)
+    midLine:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.42)
+
+    -- Left & Right Win Lines (x = 120 and x = 520)
+    local wlL = arena:CreateTexture(nil, "BACKGROUND", nil, -4)
+    wlL:SetTexture("Interface\\Buttons\\WHITE8X8")
+    wlL:SetSize(2, 148)
+    wlL:SetPoint("LEFT", arena, "LEFT", 112, 0)
+    wlL:SetVertexColor(T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.55)
+    local wlR = arena:CreateTexture(nil, "BACKGROUND", nil, -4)
+    wlR:SetTexture("Interface\\Buttons\\WHITE8X8")
+    wlR:SetSize(2, 148)
+    wlR:SetPoint("RIGHT", arena, "RIGHT", -112, 0)
+    wlR:SetVertexColor(T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.55)
+
+    -- Sliding Rope & Glowing Center Flag Ribbon!
+    local rope = arena:CreateTexture(nil, "BACKGROUND", nil, -2)
+    rope:SetTexture("Interface\\Buttons\\WHITE8X8")
+    rope:SetSize(460, 6)
+    rope:SetPoint("CENTER", arena, "CENTER", 0, -10)
+    rope:SetVertexColor(0.86, 0.70, 0.36, 0.92)
+    self.tugRope = rope
+
+    local flag = arena:CreateTexture(nil, "BACKGROUND", nil, -1)
+    flag:SetTexture("Interface\\Buttons\\WHITE8X8")
+    flag:SetSize(12, 28)
+    flag:SetPoint("CENTER", rope, "CENTER", 0, 0)
+    flag:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 1)
+    self.tugFlag = flag
+
+    -- Up to 4 3D Player Models per side sliding along the rope in real time!
+    self.tugModels = { {}, {} }
+    local baseLvl = arena:GetFrameLevel() or 1
+    for side = 1, 2 do
+        for k = 1, 4 do
+            local m = CreateFrame("PlayerModel", nil, arena)
+            m:SetSize(84, 114)
+            m:EnableMouse(false)
+            m:SetFrameLevel(baseLvl + 2 + k)
+            m:Hide()
+            local fb = arena:CreateTexture(nil, "ARTWORK")
+            fb:SetSize(34, 34)
+            fb:SetPoint("CENTER", m, "CENTER", 0, 0)
+            fb:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            fb:Hide()
+            m._fb = fb
+            self.tugModels[side][k] = m
+        end
+    end
+
+    -- Top-Most Arena HUD Overlay (created AFTER models so text & countdown draw crisply above 3D characters!)
+    local ov = CreateFrame("Frame", nil, arena)
+    ov:SetAllPoints()
+    ov:EnableMouse(false)
+    ov:SetFrameLevel(baseLvl + 14)
+    self.tugOverlay = ov
+
+    local s1Txt = ov:CreateFontString(nil, "OVERLAY")
+    s1Txt:SetFontObject(T.F.h2o)
+    s1Txt:SetPoint("TOPLEFT", ov, "TOPLEFT", 12, -8)
+    s1Txt:SetText(T:Hex("crimson") .. "TEAM CRIMSON · 0|r")
+    self.tugScore1 = s1Txt
+
+    local s2Txt = ov:CreateFontString(nil, "OVERLAY")
+    s2Txt:SetFontObject(T.F.h2o)
+    s2Txt:SetPoint("TOPRIGHT", ov, "TOPRIGHT", -12, -8)
+    s2Txt:SetText(T:Hex("azure") .. "0 · TEAM AZURE|r")
+    self.tugScore2 = s2Txt
+
+    local timerChip = T:Chip(ov, "20.0s", "gold", { height = 20, font = T.F.button, rawCase = true })
+    timerChip:SetPoint("TOP", ov, "TOP", 0, -6)
+    self.tugTimerChip = timerChip
+
+    -- Giant Centered 3..2..1..PULL! Countdown Banner
+    local cdBox = CreateFrame("Frame", nil, ov)
+    cdBox:SetSize(280, 66)
+    cdBox:SetPoint("CENTER", ov, "CENTER", 0, 4)
+    T:Fill(cdBox, { 0.04, 0.05, 0.08, 0.92 }, "BACKGROUND", -5, 1)
+    cdBox._border = T:Border(cdBox, T.C.gold, 2, 1)
+    cdBox._glow = T:Glow(cdBox, T.C.gold, 4, 0.40)
+    local cdTxt = cdBox:CreateFontString(nil, "OVERLAY")
+    cdTxt:SetFontObject(T.F.hero)
+    cdTxt:SetPoint("CENTER", cdBox, "CENTER", 0, 0)
+    cdTxt:SetText("GET READY... 3")
+    cdBox.text = cdTxt
+    cdBox:Hide()
+    self.tugCountdownBox = cdBox
+
+    -- Bottom Interactive [ A ] / [ D ] Key-Cap Smasher Bar (640 x 62)
+    local deck = CreateFrame("Frame", nil, p)
+    deck:SetSize(STAGE_W, 62)
+    deck:SetPoint("BOTTOMLEFT", p, "BOTTOMLEFT", 0, 0)
+    T:Fill(deck, { 0.04, 0.05, 0.08, 0.90 }, "BACKGROUND", -5, 1)
+    T:Border(deck, T.C.line2, 1, 1)
+    self.tugDeck = deck
+
+    local function MakeKeyCap(letter, anchorPt, xOff)
+        local btn = CreateFrame("Button", nil, deck)
+        btn:SetSize(116, 46)
+        btn:SetPoint(anchorPt, deck, anchorPt, xOff, 0)
+        btn._fill = T:Fill(btn, { 0.08, 0.10, 0.14, 0.95 }, "BACKGROUND", -4, 1)
+        btn._border = T:Border(btn, T.C.line2, 2, 1)
+        btn._glow = T:Glow(btn, T.C.emerald, 3, 0.42)
+        local keyLbl = btn:CreateFontString(nil, "OVERLAY")
+        keyLbl:SetFontObject(T.F.hero)
+        keyLbl:SetPoint("CENTER", btn, "CENTER", 0, 2)
+        keyLbl:SetText("[ " .. letter .. " ]")
+        btn.lbl = keyLbl
+        btn:SetScript("OnClick", function()
+            FG.Games:RecordLocalTugPull(letter)
+        end)
+        return btn
+    end
+
+    self.tugKeyA = MakeKeyCap("A", "LEFT", 12)
+    self.tugKeyD = MakeKeyCap("D", "RIGHT", -12)
+
+    local dTitle = deck:CreateFontString(nil, "OVERLAY")
+    dTitle:SetFontObject(T.F.h2)
+    dTitle:SetPoint("TOP", deck, "TOP", 0, -10)
+    dTitle:SetWidth(360)
+    dTitle:SetJustifyH("CENTER")
+    dTitle:SetText("ALTERNATE  A  AND  D  AS FAST AS YOU CAN!")
+    self.tugDeckTitle = dTitle
+
+    local dSub = deck:CreateFontString(nil, "OVERLAY")
+    dSub:SetFontObject(T.F.small)
+    dSub:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+    dSub:SetPoint("BOTTOM", deck, "BOTTOM", 0, 12)
+    dSub:SetWidth(360)
+    dSub:SetJustifyH("CENTER")
+    dSub:SetText("Press A & D on your keyboard (or click the keys!)")
+    self.tugDeckSub = dSub
+
+    -- Dedicated Keyboard Capture Frame (consumes ONLY A & D during active TUG PULLING; lets ESC/chat/spells pass through!)
+    local keyCap = CreateFrame("Frame", nil, p)
+    keyCap:SetAllPoints()
+    keyCap:EnableKeyboard(false)
+    keyCap:SetScript("OnKeyDown", function(selfK, key)
+        local k = tostring(key or ""):upper()
+        local isPullKey = (k == "A" or k == "D")
+        if selfK.SetPropagateKeyboardInput and not (InCombatLockdown and InCombatLockdown()) then
+            pcall(selfK.SetPropagateKeyboardInput, selfK, not isPullKey)
+        end
+        if isPullKey and FG.Games then
+            FG.Games:RecordLocalTugPull(k)
+        end
+    end)
+    keyCap:SetScript("OnHide", function()
+        self:SetTugKeyboardActive(false)
+    end)
+    self.tugKeyFrame = keyCap
+
+    p:Hide()
+end
+
+---------------------------------------------------------------------
 -- Celebration Overlay (Sleek Obsidian Banner + Particle Physics)
 ---------------------------------------------------------------------
 function UI:BuildCelebrationOverlay(stageCard)
@@ -3017,13 +4443,13 @@ function UI:BuildCelebrationOverlay(stageCard)
 end
 
 ---------------------------------------------------------------------
--- Zone 4: Dedicated Action Bar (672 x 48 at y = -380, OUTSIDE stage!)
+-- Zone 4: Dedicated Action Bar (672 x 48 at y = -576, bottom of main window!)
 ---------------------------------------------------------------------
 function UI:BuildActionBar(parent)
     local T = FG.Theme
     local bar = T:Card(parent, {})
     bar:SetSize(672, 48)
-    bar:SetPoint("TOPLEFT", parent, "TOPLEFT", 16, -380)
+    bar:SetPoint("TOPLEFT", parent, "TOPLEFT", 16, -576)
     T:Gradient(bar._fill, "VERTICAL", T.C.bg1, T.C.bg2)
 
     local dot = T:StatusDot(bar, "neutral", 8)
@@ -3206,6 +4632,172 @@ function UI:BuildActionBar(parent)
     rPop:Hide()
     self.pokerRaisePopover = rPop
 
+    -- Direct All-Seats Rail Picker Popover (pick any seated player in 1 click from Lobby, Pre-Flop, Mid-Hand, or Payout!)
+    local rp = CreateFrame("Frame", "GambleMateRailPickPopover", UIParent)
+    rp:SetSize(348, 120)
+    rp:SetFrameStrata("DIALOG")
+    rp:SetClampedToScreen(true)
+    rp:EnableMouse(true)
+    T:Shadow(rp, 5)
+    local rpBg = T:Fill(rp, T.C.bg3, "BACKGROUND", -5, 1)
+    T:Gradient(rpBg, "VERTICAL", T.C.bg3, T.C.bg3Top)
+    T:Border(rp, { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.65 }, 1, 1)
+    T:Shine(rp)
+    if UISpecialFrames then table.insert(UISpecialFrames, "GambleMateRailPickPopover") end
+
+    local rpEb = rp:CreateFontString(nil, "OVERLAY")
+    rpEb:SetFontObject(T.F.label)
+    rpEb:SetTextColor(T.C.azureText[1], T.C.azureText[2], T.C.azureText[3], 1)
+    rpEb:SetPoint("TOPLEFT", rp, "TOPLEFT", 12, -11)
+    rpEb:SetText("PICK PLAYER TO BACK")
+    rp.eyebrow = rpEb
+
+    local rpClose = T:IconButton(rp, "x", 18, "Close", "Close seat picker (Esc).")
+    rpClose:SetPoint("TOPRIGHT", rp, "TOPRIGHT", -8, -7)
+    rpClose:SetScript("OnClick", function() rp:Hide() end)
+
+    local rpHint = rp:CreateFontString(nil, "OVERLAY")
+    rpHint:SetFontObject(T.F.small)
+    rpHint:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+    rpHint:SetPoint("BOTTOMLEFT", rp, "BOTTOMLEFT", 12, 8)
+    rpHint:SetPoint("BOTTOMRIGHT", rp, "BOTTOMRIGHT", -12, 8)
+    rpHint:SetJustifyH("LEFT")
+    rpHint:SetWordWrap(false)
+    rp.hintTxt = rpHint
+
+    rp.tiles = {}
+    for idx = 1, 9 do
+        local col = (idx - 1) % 2
+        local row = math.floor((idx - 1) / 2)
+        local tile = CreateFrame("Button", nil, rp)
+        tile:SetSize(158, 34)
+        tile:SetPoint("TOPLEFT", rp, "TOPLEFT", 12 + col * 166, -30 - row * 40)
+        tile._bg = T:Fill(tile, T.C.inset, "BACKGROUND", -4, 1)
+        tile._border = T:Border(tile, T.C.line2, 1, 1)
+        tile._glow = T:Glow(tile, T.C.emerald, 2, 0.24)
+
+        local topT = tile:CreateFontString(nil, "OVERLAY")
+        topT:SetFontObject(T.F.small)
+        topT:SetPoint("TOPLEFT", tile, "TOPLEFT", 8, -4)
+        topT:SetPoint("TOPRIGHT", tile, "TOPRIGHT", -8, -4)
+        topT:SetJustifyH("LEFT")
+        topT:SetWordWrap(false)
+        tile.topTxt = topT
+
+        local subT = tile:CreateFontString(nil, "OVERLAY")
+        subT:SetFontObject(T.F.small)
+        subT:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+        subT:SetPoint("BOTTOMLEFT", tile, "BOTTOMLEFT", 8, 4)
+        subT:SetPoint("BOTTOMRIGHT", tile, "BOTTOMRIGHT", -8, 4)
+        subT:SetJustifyH("LEFT")
+        subT:SetWordWrap(false)
+        tile.subTxt = subT
+
+        tile:SetScript("OnEnter", function(selfT)
+            if selfT._enabled and not selfT._selected then
+                selfT._border:SetColor({ T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.90 })
+                selfT._bg:SetVertexColor(T.C.bg2[1], T.C.bg2[2], T.C.bg2[3], 1)
+            end
+        end)
+        tile:SetScript("OnLeave", function(selfT)
+            if selfT._enabled and not selfT._selected then
+                selfT._border:SetColor(selfT._idleBorder or T.C.line2)
+                selfT._bg:SetVertexColor(T.C.inset[1], T.C.inset[2], T.C.inset[3], 1)
+            end
+        end)
+        tile:SetScript("OnClick", function(selfT)
+            if not selfT._enabled or not selfT._targetName then return end
+            FG:PlaySound("CLICK")
+            FG.Games:RequestSetRailTarget(selfT._targetName)
+            rp:Hide()
+        end)
+        tile:Hide()
+        rp.tiles[idx] = tile
+    end
+
+    function rp:OpenFor(anchor)
+        local G = FG.Games
+        local st = G and G.state
+        if not st or not G:SupportsRailBetting(st.game) then self:Hide(); return end
+        local me = G:GetMyPlayerEntry()
+        local seats = G:GetSeatPlayers(false)
+        if #seats == 0 then self:Hide(); return end
+
+        local isRace = (st.game == FG.GAMES.RACE)
+        local canLive = G:CanLiveSwitchRailPick()
+        local isPreFlop = (st.phase == FG.PHASE.PLAYING and st.game == FG.GAMES.POKER and canLive)
+        local activePick = (me and not canLive and me.nextBackTarget and me.nextBackTarget ~= "")
+            and me.nextBackTarget or (me and me.backTarget) or ""
+
+        if isPreFlop then
+            self.eyebrow:SetText("LIVE PRE-FLOP PICK · SWITCH NOW")
+            self.hintTxt:SetText("Pre-Flop is open — click any active seat to switch this hand's bet!")
+        elseif not canLive then
+            self.eyebrow:SetText("QUEUE PICK FOR NEXT HAND")
+            self.hintTxt:SetText("Current round is locked — your new pick applies automatically next round.")
+        else
+            self.eyebrow:SetText(isRace and "PICK A MOUNT TO BACK" or "PICK A SEATED PLAYER TO BACK")
+            self.hintTxt:SetText("Click any seat to back them immediately · You can also click Back in the roster.")
+        end
+
+        local shown = math.min(9, #seats)
+        for i = 1, 9 do
+            local tile = self.tiles[i]
+            local sp = (i <= shown) and seats[i] or nil
+            if sp then
+                local sel = (activePick == sp.name)
+                local folded = (isPreFlop and sp.status == "FOLD")
+                local bCnt = G:GetRailBackersCount(sp.name)
+                tile._targetName = sp.name
+                tile._selected = sel
+                tile._enabled = not folded
+                tile:SetAlpha(folded and 0.42 or 1.0)
+
+                if isRace then
+                    local lc = G:GetRaceLaneColor(i)
+                    local mt = G:GetRaceMount(sp.mountId)
+                    local mName = (sp.mountName and sp.mountName ~= "") and sp.mountName or mt.name
+                    tile._idleBorder = { lc.rgb[1], lc.rgb[2], lc.rgb[3], 0.45 }
+                    tile.topTxt:SetText(string.format("%s#%d %s|r", lc.hex, i, mName))
+                    tile.subTxt:SetText(FG:ShortName(sp.name) .. (bCnt > 0 and (" · " .. bCnt .. " rail") or "") .. (sel and " · PICKED" or ""))
+                else
+                    local r, g, b = FG:GetClassColorRGB(sp.name)
+                    local hex = string.format("|cFF%02X%02X%02X", math.floor(r * 255), math.floor(g * 255), math.floor(b * 255))
+                    tile._idleBorder = T.C.line2
+                    tile.topTxt:SetText(string.format("%s#%d|r %s%s|r", T:Hex("muted"), i, hex, FG:ShortName(sp.name)))
+                    local sub = folded and "Folded"
+                        or (sel and (canLive and "Current pick" or "Queued for next round"))
+                        or (bCnt > 0 and (bCnt .. (bCnt == 1 and " rail bettor" or " rail bettors")) or "Click to back")
+                    tile.subTxt:SetText(sub)
+                end
+
+                if sel then
+                    tile._border:SetColor(T.C.emerald)
+                    tile._border:SetThickness(2)
+                    tile._bg:SetVertexColor(T.C.emerald[1] * 0.14 + T.C.bg2[1] * 0.86, T.C.emerald[2] * 0.14 + T.C.bg2[2] * 0.86, T.C.emerald[3] * 0.14 + T.C.bg2[3] * 0.86, 1)
+                    tile._glow:Show(false)
+                else
+                    tile._border:SetColor(tile._idleBorder)
+                    tile._border:SetThickness(1)
+                    tile._bg:SetVertexColor(T.C.inset[1], T.C.inset[2], T.C.inset[3], 1)
+                    tile._glow:Hide()
+                end
+                tile:Show()
+            else
+                tile:Hide()
+            end
+        end
+
+        local rows = math.ceil(shown / 2)
+        self:SetHeight(56 + rows * 40)
+        self:ClearAllPoints()
+        self:SetPoint("BOTTOMRIGHT", anchor, "TOPRIGHT", 0, 8)
+        self:Show()
+    end
+
+    rp:Hide()
+    self.railPickPopover = rp
+
     bar:Hide()
     self.actionBar = bar
 end
@@ -3276,6 +4868,11 @@ function UI:RefreshActionBar(st)
             self.pokerRaisePopover:Hide()
         end
     end
+    if self.railPickPopover and self.railPickPopover:IsShown() then
+        if not me or me.role ~= "RAIL" or not G:SupportsRailBetting(st.game) then
+            self.railPickPopover:Hide()
+        end
+    end
 
     local function SetStatus(dotTone, pulse, titleTxt, subTxt, titleCol, useHero)
         bar.dot:SetTone(dotTone or "neutral")
@@ -3291,25 +4888,29 @@ function UI:RefreshActionBar(st)
     if st.phase == FG.PHASE.LOBBY then
         if isHost then
             local canStart, startReason = G:CanStartRound()
+            local chk = G:GetBettingCheckInCounts()
             local funded = 0
             local shortNames = {}
             local total = #(st.players or {})
             for i = 1, total do
                 local pl = st.players[i]
-                if pl.name == st.host or (pl.bankCopper or 0) >= entryNeed then
-                    funded = funded + 1
-                else
-                    table.insert(shortNames, FG:ShortName(pl.name))
+                if pl.nextVote ~= "SKIP" and pl.nextVote ~= "CASH" then
+                    if pl.name == st.host or (pl.bankCopper or 0) >= entryNeed then
+                        funded = funded + 1
+                    else
+                        table.insert(shortNames, FG:ShortName(pl.name))
+                    end
                 end
             end
             local nextDep, nextNeed = G:GetNextPlayerNeedingDeposit()
 
             if canStart then
+                local sitTag = (chk.sittingOut > 0) and (" · " .. chk.sittingOut .. " sitting out") or ""
                 local shortNote = (#shortNames > 0)
                     and (" · " .. #shortNames .. " short (" .. table.concat(shortNames, ", ") .. " will spectate)")
                     or (" · Pot " .. FG:FormatMoneyPlain(st.potCopper or (entryNeed * funded)))
                 SetStatus(#shortNames > 0 and "amber" or "emerald", false, "Ready to deal",
-                    funded .. " funded" .. shortNote, T.C.text)
+                    funded .. " betting" .. sitTag .. shortNote, T.C.text)
             else
                 SetStatus("amber", false, "Waiting for buy-ins",
                     string.format("%d of %d funded · %s", funded, total, startReason or ""), T.C.text)
@@ -3332,7 +4933,7 @@ function UI:RefreshActionBar(st)
             if nextDep then
                 local needAmt = nextNeed or nextDep.need or betNeed
                 table.insert(btns, {
-                    label = "Collect: " .. FG:ShortName(nextDep.name), variant = "gold",
+                    label = "Collect: " .. FG:FirstName(nextDep.name), variant = "gold",
                     ttTitle = "Collect Buy-In",
                     ttBody = "Open trade to deposit " .. FG:FormatMoneyPlain(needAmt) .. " from " .. FG:ShortName(nextDep.name) .. " into Table Bank.",
                     onClick = function()
@@ -3347,9 +4948,12 @@ function UI:RefreshActionBar(st)
                 })
             end
 
-            local startLbl = canStart and ("Start round · " .. funded) or "Start round"
+            local hasWaiting = (chk.deciding > 0 or chk.unfunded > 0)
+            local startLbl = canStart and (hasWaiting and ("Force start · " .. funded) or ("Start round · " .. funded)) or "Start round"
             if not canStart and startReason then
-                if startReason:find("both", 1, true) or startReason:find("each champion", 1, true) then
+                if startReason:find("even", 1, true) then
+                    startLbl = "Need even teams"
+                elseif startReason:find("both", 1, true) or startReason:find("each champion", 1, true) then
                     startLbl = "Need both sides"
                 elseif startReason:find("free gold", 1, true) then
                     startLbl = "Low bankroll"
@@ -3361,8 +4965,8 @@ function UI:RefreshActionBar(st)
             end
             table.insert(btns, {
                 label = startLbl, variant = "primary", enabled = canStart,
-                ttTitle = canStart and "Start Round" or "Cannot Start Yet",
-                ttBody = canStart and "Deal the round immediately." or (startReason or "Waiting for players."),
+                ttTitle = canStart and (hasWaiting and "Force Start Round" or "Start Round") or "Cannot Start Yet",
+                ttBody = canStart and (hasWaiting and "Pass undecided players and start the round immediately with all funded players." or "Deal the round immediately.") or (startReason or "Waiting for players."),
                 onClick = function()
                     FG:PlaySound("START")
                     G:StartGame()
@@ -3404,11 +5008,24 @@ function UI:RefreshActionBar(st)
             else
                 if betChg then
                     SetStatus("amber", true, "Stakes " .. betChg.dir .. " to " .. FG:FormatMoneyPlain(betChg.to),
-                        "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Stay in or cash out", T.C.amberText)
+                        "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Lock Bet, Sit Out, or Cash Out", T.C.amberText)
+                elseif me.nextVote == "SKIP" then
+                    SetStatus("amber", false, "Sitting out Round 1",
+                        "Stack " .. FG:FormatMoneyPlain(myBank) .. " safe in Table Bank · Click Lock Bet to join", T.C.amberText)
+                elseif me.nextVote == "CONT" then
+                    SetStatus("emerald", false, "Bet locked in!",
+                        "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Waiting for Host to start", T.C.emeraldText)
                 else
-                    SetStatus("emerald", false, "You're in",
-                        "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Waiting for host to deal", T.C.text)
+                    SetStatus("emerald", false, "Place your bet!",
+                        "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Pick your bet above, then Lock Bet or Sit Out", T.C.text)
                 end
+                local votedSkip = (me.nextVote == "SKIP")
+                local votedCont = (me.nextVote == "CONT")
+                table.insert(btns, {
+                    label = votedSkip and "Sitting out" or "Sit Out", variant = "secondary", width = 84, enabled = not votedSkip,
+                    ttTitle = "Sit Out Round", ttBody = "Skip this round without cashing out. Your chips stay safely in Table Bank.",
+                    onClick = function() FG:PlaySound("CLICK"); G:SendNextRoundVote("SKIP") end,
+                })
                 if myBank > 0 then
                     table.insert(btns, {
                         label = "Cash out " .. FG:FormatMoneyPlain(myBank), variant = "gold",
@@ -3416,8 +5033,10 @@ function UI:RefreshActionBar(st)
                     })
                 end
                 table.insert(btns, {
-                    label = "Leave", variant = "danger", width = 76,
-                    onClick = function() FG:PlaySound("CLICK"); G:RequestLeave() end,
+                    label = votedCont and "Locked In" or ("Lock Bet (" .. FG:FormatMoneyPlain(entryNeed) .. ")"),
+                    variant = "primary", width = 118, enabled = not votedCont,
+                    ttTitle = "Lock In Bet", ttBody = "Confirm you are betting " .. FG:FormatMoneyPlain(entryNeed) .. " on this round.",
+                    onClick = function() FG:PlaySound("START"); G:SendNextRoundVote("CONT") end,
                 })
             end
         end
@@ -3450,7 +5069,8 @@ function UI:RefreshActionBar(st)
             else
                 local who = curTurn and (FG:ShortName(curTurn.name) .. " is playing") or "Dealer draws..."
                 if me and me.role == "RAIL" and me.backTarget and me.backTarget ~= "" then
-                    SetStatus("azure", false, "Betting behind " .. FG:ShortName(me.backTarget), who .. " · " .. dHint, T.C.text)
+                    local qNote = (me.nextBackTarget and me.nextBackTarget ~= "") and (" · Next: " .. FG:FirstName(me.nextBackTarget)) or ""
+                    SetStatus("azure", false, "Betting behind " .. FG:ShortName(me.backTarget), who .. " · " .. dHint .. qNote, T.C.text)
                 else
                     SetStatus("azure", false, who, dHint, T.C.text)
                 end
@@ -3516,8 +5136,9 @@ function UI:RefreshActionBar(st)
                 local who = curTurn and (FG:ShortName(curTurn.name) .. " to act") or "Dealing street..."
                 if me and me.role == "RAIL" and me.backTarget and me.backTarget ~= "" then
                     local rPot = G:GetRailPotCopper()
+                    local qNote = (me.nextBackTarget and me.nextBackTarget ~= "") and (" · Next: " .. FG:FirstName(me.nextBackTarget)) or ""
                     SetStatus("azure", false, "Rail bet: " .. FG:ShortName(me.backTarget),
-                        who .. " · " .. stName .. " · Rail Pot " .. FG:FormatMoneyPlain(rPot), T.C.text)
+                        who .. " · " .. stName .. " · Rail Pot " .. FG:FormatMoneyPlain(rPot) .. qNote, T.C.text)
                 else
                     SetStatus("azure", false, who, stName .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0), T.C.text)
                 end
@@ -3590,107 +5211,93 @@ function UI:RefreshActionBar(st)
                 local tgt = G:GetPlayerEntry(me.backTarget)
                 local tIdx = G:GetPlayerSeatIndex(me.backTarget) or 1
                 local tName = (tgt and tgt.mountName and tgt.mountName ~= "") and tgt.mountName or FG:ShortName(me.backTarget)
+                local qNote = (me.nextBackTarget and me.nextBackTarget ~= "") and (" · Next: " .. FG:FirstName(me.nextBackTarget)) or ""
                 SetStatus("emerald", true, "Backing #" .. tIdx .. " \"" .. tName .. "\"",
-                    seatCnt .. " mounts" .. (railCnt > 0 and (" · " .. railCnt .. " trackside") or "") .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0), T.C.emeraldText)
+                    seatCnt .. " mounts" .. (railCnt > 0 and (" · " .. railCnt .. " trackside") or "") .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0) .. qNote, T.C.emeraldText)
             else
                 SetStatus("emerald", true, "Mount Derby racing!",
-                    seatCnt .. " mounts" .. (railCnt > 0 and (" · " .. railCnt .. " trackside") or "") .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0), T.C.emeraldText)
+                    seatCnt .. " mounts" .. (railCnt > 0 and (" · " .. railCnt .. " side bettors") or "") .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0), T.C.emeraldText)
+            end
+
+        elseif st.game == FG.GAMES.TUG then
+            local tg = st.tug or {}
+            if tg.phase == "COUNTDOWN" then
+                SetStatus("gold", true, "GET READY... " .. tostring(tg.countdown or 3),
+                    "Hands on A & D! Alternate A and D as fast as you can when it hits GO!", T.C.goldText)
+            else
+                local myTeam = (me and me.side == 2) and (T:Hex("azure") .. "Team Azure|r") or (T:Hex("crimson") .. "Team Crimson|r")
+                local potTxt = FG:FormatMoneyPlain(st.potCopper or 0)
+                if me then
+                    SetStatus("emerald", true, "SPAM  A  &  D  TO PULL!!",
+                        "Pulling for " .. myTeam .. " · Pot " .. potTxt .. " · Press A & D (or click keys above!)", T.C.emeraldText)
+                else
+                    SetStatus("azure", false, "Tug of War in progress!",
+                        "Team Crimson (" .. tostring(tg.p1 or 0) .. ") vs Team Azure (" .. tostring(tg.p2 or 0) .. ") · Pot " .. potTxt, T.C.text)
+                end
             end
         end
 
-    -- 3. PAYOUT PHASE
+    -- 3. PAYOUT PHASE (Pure, Clean Results Screen — Always Returns to Lobby Between Games!)
     elseif st.phase == FG.PHASE.PAYOUT then
         if isHost then
-            local canCont, contReason = G:CanContinueNextRound()
             local cashAcct, isCashReq = G:GetNextBankCashoutAccount()
-            local nextDep, nextNeed = G:GetNextPlayerNeedingDeposit()
             local liab = FG.Ledger and FG.Ledger:GetTotalBankLiability() or 0
-            local readyCnt = 0
-            local shortNames = {}
+            local lobbyReady = 0
             for i = 1, #(st.players or {}) do
-                local pl = st.players[i]
-                if pl.nextVote == "CONT" then readyCnt = readyCnt + 1 end
-                if pl.name ~= st.host and pl.nextVote ~= "CASH" and (pl.bankCopper or 0) < entryNeed then
-                    table.insert(shortNames, FG:ShortName(pl.name))
-                end
+                if st.players[i].nextVote == "LOBBY" then lobbyReady = lobbyReady + 1 end
             end
-            local shortTag = (#shortNames > 0) and (" · " .. #shortNames .. " short (will spectate)") or ""
+            local readyNote = (lobbyReady > 0) and (" · " .. lobbyReady .. " ready for lobby") or " · Return to Lobby for next round"
 
-            local betChg = G._betChangedNotice
             if cashAcct and G.cashoutRequests and G.cashoutRequests[cashAcct.name] then
                 SetStatus("gold", true, "Cash-out requested",
                     FG:ShortName(cashAcct.name) .. " · " .. FG:FormatMoneyPlain(cashAcct.balance), T.C.goldText)
-            elseif betChg then
-                SetStatus("amber", true, "Buy-in " .. betChg.dir .. ": " .. FG:FormatMoneyPlain(betChg.to),
-                    "Votes reset · " .. readyCnt .. " opted in" .. shortTag, T.C.amberText)
             elseif st.game == FG.GAMES.BLACKJACK then
                 local hNet = G:GetHouseNetCopper()
                 local hc = (hNet > 0 and T.C.emeraldText) or (hNet < 0 and T.C.crimsonText) or T.C.goldText
                 SetStatus("gold", false, "House " .. FG:FormatMoneyPlain(hNet, true),
-                    "Escrow " .. FG:FormatMoneyPlain(liab) .. " · " .. readyCnt .. " ready" .. shortTag, hc, true)
+                    "Escrow " .. FG:FormatMoneyPlain(liab) .. readyNote, hc, true)
             elseif (st.rakeCopper or 0) > 0 then
                 SetStatus("gold", false, "Rake +" .. FG:FormatMoneyPlain(st.rakeCopper),
-                    "Escrow " .. FG:FormatMoneyPlain(liab) .. " · " .. readyCnt .. " ready" .. shortTag, T.C.goldText, true)
+                    "Escrow " .. FG:FormatMoneyPlain(liab) .. readyNote, T.C.goldText, true)
             else
-                SetStatus("gold", false, "Round complete",
-                    "Escrow " .. FG:FormatMoneyPlain(liab) .. " · " .. readyCnt .. " ready" .. shortTag, T.C.goldText)
+                SetStatus("gold", false, "Round complete!",
+                    "Escrow " .. FG:FormatMoneyPlain(liab) .. readyNote, T.C.goldText)
             end
-
-            table.insert(btns, {
-                label = "Lobby", variant = "secondary", width = 76,
-                ttTitle = "Return to Lobby", ttBody = "Return to the lobby to adjust table settings or seat players while keeping Table Bank stacks.",
-                onClick = function() FG:PlaySound("CLICK"); G:NewRoundSameHost() end,
-            })
 
             if cashAcct and isCashReq then
                 table.insert(btns, {
-                    label = "Cash out: " .. FG:ShortName(cashAcct.name), variant = "gold",
+                    label = "Cash out: " .. FG:FirstName(cashAcct.name), variant = "gold",
                     ttTitle = "Cash Out Requested", ttBody = FG:ShortName(cashAcct.name) .. " requested to cash out " .. FG:FormatMoneyPlain(cashAcct.balance) .. " from Table Bank.",
                     onClick = function()
                         FG:PlaySound("CLICK")
                         FG.Trade:OpenTradeWithPlayer(cashAcct.name, "CASHOUT", cashAcct.balance)
                     end,
                 })
-            elseif nextDep then
-                local needAmt = nextNeed or nextDep.need or betNeed
-                table.insert(btns, {
-                    label = "Collect: " .. FG:ShortName(nextDep.name), variant = "gold",
-                    ttTitle = "Collect Top-Up", ttBody = "Open trade to deposit " .. FG:FormatMoneyPlain(needAmt) .. ".",
-                    onClick = function()
-                        FG:PlaySound("CLICK")
-                        FG.Trade:OpenTradeWithPlayer(nextDep.name, "DEPOSIT", needAmt)
-                    end,
-                })
             end
 
             table.insert(btns, {
-                label = canCont and "Continue" or "Need funded", variant = "primary", width = 104, enabled = canCont,
-                ttTitle = canCont and "Deal Next Round" or "Cannot Continue Yet",
-                ttBody = canCont and "Immediately start the next round using Table Bank stacks." or (contReason or "Waiting for funded players."),
-                onClick = function() FG:PlaySound("START"); G:ContinueNextRound() end,
+                label = "Next Round (Lobby)", variant = "primary", width = 148,
+                ttTitle = "Return to Lobby for Next Round",
+                ttBody = "Return everyone to the Lobby with all Table Bank stacks intact to place fresh bets (rolls new Battle Arena champions!).",
+                onClick = function() FG:PlaySound("CLICK"); G:ReturnToLobby() end,
             })
         else
-            -- Player or Spectator Payout Controls (Hands-free Continue / Cash Out voting!)
-            local betChg = G._betChangedNotice
+            -- Player or Spectator Results Screen (Clean Result + Cash Out + Next Round Lobby!)
             if me then
                 local net = me.net or 0
                 local resCol = (net > 0 and T.C.emeraldText) or (net < 0 and T.C.crimsonText) or T.C.goldText
-                local resTitle = (net ~= 0) and FG:FormatMoneyPlain(net, true) or "Push"
-                local subTxt = (me.resultText and me.resultText ~= "" and (me.resultText .. " · ") or "") .. "Stack " .. FG:FormatMoneyPlain(myBank)
+                local resTitle = (net > 0 and ("Won +" .. FG:FormatMoneyPlain(net)))
+                    or (net < 0 and ("Lost " .. FG:FormatMoneyPlain(net)))
+                    or (me.status == "NEXT" and "Joined for next round" or "Push")
+                local resSub = (me.resultText and me.resultText ~= "" and (me.resultText .. " · ") or "")
+                    .. "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Return to Lobby to place next bet"
+                SetStatus(net > 0 and "emerald" or (net < 0 and "crimson" or "gold"), false, resTitle, resSub, resCol, net ~= 0)
 
-                if myBank >= entryNeed then
-                    if betChg then
-                        SetStatus("amber", true,
-                            "Stakes " .. betChg.dir .. ": " .. FG:FormatMoneyPlain(betChg.from) .. " -> " .. FG:FormatMoneyPlain(betChg.to),
-                            "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Continue to accept or Cash out",
-                            T.C.amberText, false)
-                    else
-                        SetStatus(net > 0 and "emerald" or (net < 0 and "crimson" or "gold"), false, resTitle, subTxt, resCol, true)
-                    end
-                    local votedCash = (me.nextVote == "CASH")
-                    local votedCont = (me.nextVote == "CONT")
+                local votedCash = (me.nextVote == "CASH")
+                local votedLobby = (me.nextVote == "LOBBY")
+                if myBank > 0 then
                     table.insert(btns, {
-                        label = votedCash and "Cash requested" or ("Cash out " .. FG:FormatMoneyPlain(myBank)),
+                        label = votedCash and "Cash req." or ("Cash out " .. FG:FormatMoneyPlain(myBank)),
                         variant = "gold", enabled = not votedCash,
                         ttTitle = "Cash Out Stack", ttBody = "Notifies the host and opens trade to withdraw your chips.",
                         onClick = function()
@@ -3699,52 +5306,33 @@ function UI:RefreshActionBar(st)
                             FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBank)
                         end,
                     })
+                end
+                table.insert(btns, {
+                    label = (votedLobby and not G:IsAuthority()) and "Waiting for Lobby" or "Next Round (Lobby)",
+                    variant = "primary", width = 148, enabled = G:IsAuthority() or not votedLobby,
+                    ttTitle = "Return to Lobby",
+                    ttBody = "Head back to the Lobby to see fresh matchups, switch horses/fighters, deposit, or sit out.",
+                    onClick = function()
+                        FG:PlaySound("CLICK")
+                        G:SendNextRoundVote("LOBBY")
+                    end,
+                })
+            else
+                SetStatus("neutral", false, "Round complete!", "Return to Lobby to join & place your bet for the next round", T.C.text2)
+                if G:IsAuthority() then
                     table.insert(btns, {
-                        label = votedCont and "Ready" or "Continue",
-                        variant = "primary", width = 108, enabled = not votedCont,
-                        ttTitle = "Vote Continue", ttBody = "Auto-deals the next round at " .. FG:FormatMoneyPlain(betNeed) .. " once funded players vote Continue.",
-                        onClick = function()
-                            FG:PlaySound("START")
-                            G:SendNextRoundVote("CONT")
-                        end,
+                        label = "Next Round (Lobby)", variant = "primary", width = 148,
+                        onClick = function() FG:PlaySound("CLICK"); G:ReturnToLobby() end,
                     })
                 else
-                    local need = math.max(entryNeed - math.max(0, myBank), betNeed - math.max(0, myBank))
-                    if betChg then
-                        SetStatus("amber", true,
-                            "Stakes " .. betChg.dir .. " to " .. FG:FormatMoneyPlain(betChg.to),
-                            "Stack " .. FG:FormatMoneyPlain(myBank) .. " · Deposit " .. FG:FormatMoneyPlain(need) .. " or Cash out",
-                            T.C.amberText, false)
-                    else
-                        SetStatus("amber", false, resTitle, "Stack " .. FG:FormatMoneyPlain(myBank) .. " · need " .. FG:FormatMoneyPlain(need), resCol, true)
-                    end
-                    if myBank > 0 then
-                        table.insert(btns, {
-                            label = "Cash out " .. FG:FormatMoneyPlain(myBank), variant = "secondary",
-                            onClick = function()
-                                FG:PlaySound("COIN")
-                                G:SendNextRoundVote("CASH")
-                                FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBank)
-                            end,
-                        })
-                    end
                     table.insert(btns, {
-                        label = "Deposit " .. FG:FormatMoneyPlain(need), variant = "gold",
+                        label = "Deposit " .. FG:FormatMoneyPlain(betNeed), variant = "gold",
                         onClick = function()
                             FG:PlaySound("CLICK")
-                            FG.Trade:OpenTradeWithPlayer(st.host, "DEPOSIT", need)
+                            FG.Trade:OpenTradeWithPlayer(st.host, "DEPOSIT", betNeed)
                         end,
                     })
                 end
-            else
-                SetStatus("neutral", false, "Spectated round", "Deposit to join the next round", T.C.text2)
-                table.insert(btns, {
-                    label = "Deposit " .. FG:FormatMoneyPlain(betNeed), variant = "gold",
-                    onClick = function()
-                        FG:PlaySound("CLICK")
-                        FG.Trade:OpenTradeWithPlayer(st.host, "DEPOSIT", betNeed)
-                    end,
-                })
             end
         end
     end
@@ -3753,64 +5341,90 @@ function UI:RefreshActionBar(st)
 end
 
 ---------------------------------------------------------------------
--- Zone 5: Session Roster Table (672 x 188 at y = -436)
+-- Zone 5: Dockable Side Roster Drawer (352 x 640, right of main window!)
+-- Auto-opens for Host; optional toggle for Players via Context Strip "Roster"
 ---------------------------------------------------------------------
 function UI:BuildSessionRoster(parent)
     local T = FG.Theme
-    local card = T:Card(parent, {})
-    card:SetSize(672, 188)
-    card:SetPoint("TOPLEFT", parent, "TOPLEFT", 16, -436)
+    local drawer = CreateFrame("Frame", "GambleMateRosterDrawer", parent)
+    drawer:SetSize(352, 640)
+    drawer:SetPoint("TOPLEFT", parent, "TOPRIGHT", 8, 0)
+    drawer:EnableMouse(true)
+    T:Shadow(drawer, 6)
+    local bg = T:Fill(drawer, T.C.bg0, "BACKGROUND", -6, 1)
+    T:Gradient(bg, "VERTICAL", T.C.bg0, T.C.bg1)
+    T:Border(drawer, T.C.line2, 1, 1)
+    T:Shine(drawer)
 
+    -- Drawer Header (h = 44, matches main window HeaderBar!)
+    local dHdr = CreateFrame("Frame", nil, drawer)
+    dHdr:SetHeight(44)
+    dHdr:SetPoint("TOPLEFT", drawer, "TOPLEFT", 1, -1)
+    dHdr:SetPoint("TOPRIGHT", drawer, "TOPRIGHT", -1, -1)
+    T:Fill(dHdr, T.C.bg1, "BACKGROUND", -5, 0)
+    local hDiv = T:Line(dHdr, true, nil, T.C.line1)
+    hDiv:SetPoint("BOTTOMLEFT", dHdr, "BOTTOMLEFT", 0, 0)
+    hDiv:SetPoint("BOTTOMRIGHT", dHdr, "BOTTOMRIGHT", 0, 0)
+
+    local dTitle = dHdr:CreateFontString(nil, "OVERLAY")
+    dTitle:SetFontObject(T.F.h2)
+    dTitle:SetPoint("LEFT", dHdr, "LEFT", 12, 0)
+    dTitle:SetText("Table Roster")
+
+    local dCountChip = T:Chip(dHdr, "0", "neutral", { height = 18 })
+    dCountChip:SetPoint("LEFT", dTitle, "RIGHT", 8, 0)
+    drawer.countChip = dCountChip
+
+    local dClose = T:IconButton(dHdr, "x", 22, "Hide Roster Drawer", "Collapse the side roster drawer (click Roster to reopen).")
+    dClose:SetPoint("RIGHT", dHdr, "RIGHT", -10, 0)
+    dClose:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        self.rosterDrawerPref = false
+        self:Refresh()
+    end)
+
+    -- Tall 18-Row Table inside Drawer (336px wide, 28px rows)
     local cols = {
-        { key = "player",  label = "PLAYERS", x = 10,  w = 154 },
-        { key = "stack",   label = "STACK",   x = 170, w = 96  },
-        { key = "game",    label = "HAND",    x = 272, w = 148 },
-        { key = "result",  label = "RESULT",  x = 426, w = 104 },
-        { key = "actions", label = "",        x = 536, w = 112, align = "RIGHT" },
+        { key = "player",  label = "PLAYER", x = 8,   w = 136 },
+        { key = "stack",   label = "STACK",  x = 148, w = 68  },
+        { key = "actions", label = "STATUS", x = 218, w = 110, align = "RIGHT" },
     }
-    local tbl = T:Table(card, 656, cols, 25, ROSTER_VISIBLE, function(delta)
+    local tbl = T:Table(drawer, 336, cols, 28, ROSTER_VISIBLE, function(delta)
         self.rosterOffset = math.max(0, (self.rosterOffset or 0) - delta)
         if FG.Games and FG.Games:HasActiveSession() then
             self:RefreshSessionRoster(FG.Games.state)
         end
-    end, { emptyIcon = FG.ICONS.COIN, emptyTitle = "No one seated yet", emptyHint = "Players join from their own table window, or click Invite group." })
-    tbl:SetPoint("TOPLEFT", card, "TOPLEFT", 8, -8)
+    end, { emptyIcon = FG.ICONS.COIN, emptyTitle = "No one seated yet", emptyHint = "Players join from their table or via Invite group." })
+    tbl:SetPoint("TOPLEFT", drawer, "TOPLEFT", 8, -52)
 
     for i = 1, ROSTER_VISIBLE do
         local row = tbl.rows[i]
         row.dot = T:StatusDot(row, "neutral", 6)
-        row.dot:SetPoint("LEFT", row, "LEFT", 10, 0)
+        row.dot:SetPoint("LEFT", row, "LEFT", 6, 0)
 
         row.nameTxt = row:CreateFontString(nil, "OVERLAY")
-        row.nameTxt:SetFontObject(T.F.body)
-        row.nameTxt:SetPoint("LEFT", row, "LEFT", 22, 0)
-        row.nameTxt:SetWidth(142)
+        row.nameTxt:SetFontObject(T.F.small)
+        row.nameTxt:SetPoint("LEFT", row, "LEFT", 16, 0)
+        row.nameTxt:SetWidth(128)
         row.nameTxt:SetJustifyH("LEFT")
         row.nameTxt:SetWordWrap(false)
 
         row.stackTxt = row:CreateFontString(nil, "OVERLAY")
         row.stackTxt:SetFontObject(T.F.num)
-        row.stackTxt:SetPoint("LEFT", row, "LEFT", 170, 0)
-        row.stackTxt:SetWidth(96)
+        row.stackTxt:SetPoint("LEFT", row, "LEFT", 148, 0)
+        row.stackTxt:SetWidth(68)
         row.stackTxt:SetJustifyH("LEFT")
         row.stackTxt:SetWordWrap(false)
 
+        -- Right column shows either Host management buttons (Dep/Cash/X) OR compact Bet/Hand/Result text!
         row.gameTxt = row:CreateFontString(nil, "OVERLAY")
         row.gameTxt:SetFontObject(T.F.small)
-        row.gameTxt:SetPoint("LEFT", row, "LEFT", 272, 0)
-        row.gameTxt:SetWidth(148)
-        row.gameTxt:SetJustifyH("LEFT")
+        row.gameTxt:SetPoint("RIGHT", row, "RIGHT", -8, 0)
+        row.gameTxt:SetWidth(112)
+        row.gameTxt:SetJustifyH("RIGHT")
         row.gameTxt:SetWordWrap(false)
 
-        row.resTxt = row:CreateFontString(nil, "OVERLAY")
-        row.resTxt:SetFontObject(T.F.small)
-        row.resTxt:SetPoint("LEFT", row, "LEFT", 426, 0)
-        row.resTxt:SetWidth(104)
-        row.resTxt:SetJustifyH("LEFT")
-        row.resTxt:SetWordWrap(false)
-
-        -- Fitted row actions: Deposit (54) + Cash (50) or X (20) — NEVER clipped!
-        row.cashBtn = T:Button(row, "gold", "S", "Cash", { width = 50, height = 20 })
+        row.cashBtn = T:Button(row, "gold", "S", "Cash", { width = 44, height = 20 })
         row.cashBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
         row.cashBtn:Hide()
 
@@ -3818,13 +5432,18 @@ function UI:BuildSessionRoster(parent)
         row.kickBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
         row.kickBtn:Hide()
 
-        row.depBtn = T:Button(row, "secondary", "S", "Deposit", { width = 54, height = 20 })
+        row.depBtn = T:Button(row, "secondary", "S", "Dep", { width = 38, height = 20 })
         row.depBtn:SetPoint("RIGHT", row.cashBtn, "LEFT", -4, 0)
         row.depBtn:Hide()
+
+        row.backBtn = T:Button(row, "secondary", "S", "Back", { width = 54, height = 20 })
+        row.backBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        row.backBtn:Hide()
     end
 
-    card:Hide()
-    self.rosterCard = card
+    drawer:Hide()
+    self.rosterCard = drawer
+    self.rosterDrawer = drawer
     self.rosterTable = tbl
 end
 
@@ -3837,15 +5456,11 @@ function UI:RefreshSessionRoster(st)
     local maxOff = math.max(0, total - ROSTER_VISIBLE)
     self.rosterOffset = math.max(0, math.min(maxOff, self.rosterOffset or 0))
 
-    local gameColLbl = (st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL) and "ROLL"
-        or (st.game == FG.GAMES.SLOTS and "REELS")
-        or (st.game == FG.GAMES.BATTLE and "SIDE")
-        or (st.game == FG.GAMES.RACE and "MOUNT")
-        or "HAND"
-
-    self.rosterTable:SetHeaderLabel("player", "PLAYERS · " .. total)
-    self.rosterTable:SetHeaderLabel("game", gameColLbl)
-    self.rosterTable:SetHeaderLabel("result", "RESULT")
+    if self.rosterDrawer and self.rosterDrawer.countChip then
+        self.rosterDrawer.countChip:SetText(tostring(total))
+    end
+    self.rosterTable:SetHeaderLabel("player", "PLAYER · " .. total)
+    self.rosterTable:SetHeaderLabel("actions", (isHost and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT)) and "MANAGE" or "STATUS")
     self.rosterTable:SetEmptyShown(total == 0)
     self.rosterTable:UpdateScroll(self.rosterOffset, total)
 
@@ -3882,11 +5497,13 @@ function UI:RefreshSessionRoster(st)
                 r, g, b = lc.rgb[1], lc.rgb[2], lc.rgb[3]
             end
             row.nameTxt:SetTextColor(r, g, b, 1)
-            local crown = (p.name == st.host) and (" " .. FG:Icon(FG.ICONS.CROWN, 11)) or ""
-            local railTag = isRail and (" " .. T:Hex("azure") .. "RAIL|r") or ""
+            local crown = (p.name == st.host) and (" " .. FG:Icon(FG.ICONS.CROWN, 10)) or ""
+            local railTag = isRail and (" " .. T:Hex("azure") .. "R|r") or ""
             local voteTag = ""
-            if st.phase == FG.PHASE.PAYOUT then
-                if p.nextVote == "CONT" then voteTag = " " .. T:Hex("emerald") .. "READY|r"
+            if st.phase == FG.PHASE.PAYOUT or st.phase == FG.PHASE.LOBBY then
+                if p.nextVote == "CONT" then voteTag = " " .. T:Hex("emerald") .. "RDY|r"
+                elseif p.nextVote == "LOBBY" then voteTag = " " .. T:Hex("azure") .. "LOB|r"
+                elseif p.nextVote == "SKIP" then voteTag = " " .. T:Hex("amber") .. "OUT|r"
                 elseif p.nextVote == "CASH" then voteTag = " " .. T:Hex("gold") .. "CASH|r" end
             end
             row.nameTxt:SetText(FG:ShortName(p.name) .. crown .. railTag .. voteTag)
@@ -3899,80 +5516,58 @@ function UI:RefreshSessionRoster(st)
                 row.stackTxt:SetText(T:Hex("gold") .. roleTag .. "|r")
             elseif stack >= entryNeed then
                 local sCol = isMeRow and T:Hex("gold") or T:Hex("text")
-                row.stackTxt:SetText(FG:Icon(FG.ICONS.READY, 11) .. " " .. sCol .. FG:FormatMoneyPlain(stack) .. "|r")
+                row.stackTxt:SetText(sCol .. FG:FormatMoneyPlain(stack) .. "|r")
             elseif stack > 0 then
-                row.stackTxt:SetText(FG:Icon(FG.ICONS.WAIT, 11) .. " " .. T:Hex("amber") .. FG:FormatMoneyPlain(stack) .. "|r")
+                row.stackTxt:SetText(T:Hex("amber") .. FG:FormatMoneyPlain(stack) .. "|r")
             elseif stack < 0 then
-                row.stackTxt:SetText(T:Hex("crimson") .. FG:FormatMoneyPlain(stack, true) .. " IOU|r")
+                row.stackTxt:SetText(T:Hex("crimson") .. FG:FormatMoneyPlain(stack, true) .. "|r")
             else
                 row.stackTxt:SetText(T:Hex("muted") .. "—|r")
             end
 
-            -- Game column
-            if isRail and st.game == FG.GAMES.RACE then
-                local tgt = p.backTarget and G:GetPlayerEntry(p.backTarget) or nil
-                local tgtIdx = (tgt and G:GetPlayerSeatIndex(tgt.name)) or 1
+            -- Compact status text for right column (shown when buttons aren't taking that slot)
+            local statusStr = ""
+            if st.phase == FG.PHASE.PAYOUT then
+                local net = p.net or 0
+                local ppsSuf = (st.game == FG.GAMES.TUG) and string.format(" %s%.1f/s|r", T:Hex("gold"), p.tugPps or p.mult or 0) or ""
+                if net > 0 then statusStr = T:Hex("emerald") .. "+" .. FG:FormatMoneyPlain(net) .. "|r" .. ppsSuf
+                elseif net < 0 then statusStr = T:Hex("crimson") .. FG:FormatMoneyPlain(net) .. "|r" .. ppsSuf
+                else statusStr = T:Hex("gold") .. "PUSH|r" .. ppsSuf end
+            elseif isRail and st.game == FG.GAMES.RACE then
+                local tgtIdx = G:GetPlayerSeatIndex(p.backTarget) or 1
                 local lc = G:GetRaceLaneColor(tgtIdx)
-                local tmt = G:GetRaceMount(tgt and tgt.mountId or 1)
-                local tmName = (tgt and tgt.mountName and tgt.mountName ~= "") and tgt.mountName or tmt.name
-                row.gameTxt:SetText(string.format("%sBet #%d: %s|r", lc.hex, tgtIdx, tmName))
+                statusStr = lc.hex .. "Bet #" .. tgtIdx .. "|r"
             elseif isRail then
-                local tgtShort = (p.backTarget and p.backTarget ~= "") and FG:ShortName(p.backTarget) or "Seat 1"
-                row.gameTxt:SetText(T:Hex("azure") .. "Bet: " .. tgtShort .. "|r")
-            elseif st.game == FG.GAMES.BLACKJACK and #(p.cards or {}) > 0 then
-                local cStr = {}
-                for c = 1, #p.cards do table.insert(cStr, G:FormatCard(p.cards[c])) end
-                local tot = G:ScoreBlackjackHand(p.cards)
-                row.gameTxt:SetText(table.concat(cStr, " ") .. " " .. T:Hex("text2") .. "(" .. tot .. ")|r")
-            elseif st.game == FG.GAMES.POKER and #(p.cards or {}) > 0 then
-                if (st.phase == FG.PHASE.PAYOUT and p.status ~= "FOLD") or isMeRow then
-                    local ev = G:EvaluateBestHoldemHand(p.cards, st.poker and st.poker.board)
-                    row.gameTxt:SetText(T:Hex("gold") .. ev.label .. "|r")
-                elseif p.status == "FOLD" then
-                    row.gameTxt:SetText(T:Hex("muted") .. "Folded|r")
-                else
-                    row.gameTxt:SetText(T:Hex("muted") .. "2 Hole Cards|r")
-                end
-            elseif (st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL) and p.roll then
-                row.gameTxt:SetText(T:Hex("gold") .. tostring(p.roll) .. "|r")
-            elseif st.game == FG.GAMES.SLOTS and #(p.reels or {}) == 3 then
-                row.gameTxt:SetText(
-                    G:FormatSlotIconInline(p.reels[1], 16) .. " " ..
-                    G:FormatSlotIconInline(p.reels[2], 16) .. " " ..
-                    G:FormatSlotIconInline(p.reels[3], 16)
-                )
+                statusStr = T:Hex("azure") .. "Bet: " .. FG:FirstName(p.backTarget or "?") .. "|r"
+            elseif st.game == FG.GAMES.RACE then
+                local lc = G:GetRaceLaneColor(raceSeatIdx or 1)
+                statusStr = lc.hex .. "#" .. (raceSeatIdx or 1) .. " " .. ((p.mountName and p.mountName ~= "") and p.mountName or "Mount") .. "|r"
             elseif st.game == FG.GAMES.BATTLE then
                 local m = G:GetBattleMatchup((st.battle and st.battle.matchupId) or st.battleMatchup)
                 local f = (p.side == 2) and m.f2 or m.f1
-                row.gameTxt:SetText(string.format("|T%s:15:15:0:0:64:64:4:60:4:60|t %s%s|r", f.icon, f.color, f.name))
-            elseif st.game == FG.GAMES.RACE then
-                local mt = G:GetRaceMount(p.mountId)
-                local mName = (p.mountName and p.mountName ~= "") and p.mountName or mt.name
-                local lc = G:GetRaceLaneColor(raceSeatIdx or 1)
-                row.gameTxt:SetText(string.format("|T%s:15:15:0:0:64:64:4:60:4:60|t %s#%d %s|r", mt.icon, lc.hex, raceSeatIdx or 1, mName))
-            else
-                row.gameTxt:SetText(T:Hex("muted") .. (p.status or "READY") .. "|r")
-            end
-
-            -- Result column
-            if st.phase == FG.PHASE.PAYOUT then
-                local net = p.net or 0
-                if net > 0 then
-                    row.resTxt:SetText(T:Hex("emerald") .. "WIN +" .. FG:FormatMoneyPlain(net) .. "|r")
-                elseif net < 0 then
-                    row.resTxt:SetText(T:Hex("crimson") .. "LOSS " .. FG:FormatMoneyPlain(net) .. "|r")
+                statusStr = f.color .. f.name .. "|r"
+            elseif st.game == FG.GAMES.TUG then
+                local teamStr = (p.side == 2) and (T:Hex("azure") .. "Azure|r") or (T:Hex("crimson") .. "Crimson|r")
+                if st.phase == FG.PHASE.PLAYING then
+                    local pps = p.tugPps or p.mult or 0
+                    statusStr = string.format("%s · %s%.1f/s|r", teamStr, T:Hex("gold"), pps)
                 else
-                    row.resTxt:SetText(T:Hex("gold") .. "PUSH|r")
+                    statusStr = (p.side == 2) and (T:Hex("azure") .. "Team Azure|r") or (T:Hex("crimson") .. "Team Crimson|r")
                 end
+            elseif (st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL) and p.roll then
+                statusStr = T:Hex("gold") .. "Roll " .. tostring(p.roll) .. "|r"
             else
-                row.resTxt:SetText(T:Hex("text2") .. (p.resultText or "") .. "|r")
+                statusStr = T:Hex("muted") .. (p.resultText ~= "" and p.resultText or (p.status or "READY")) .. "|r"
             end
 
-            -- Row Action Buttons (Host only, not self, Lobby or Payout)
             row.depBtn:Hide()
             row.cashBtn:Hide()
             row.kickBtn:Hide()
-            if isHost and not isMeRow and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT) then
+            row.backBtn:Hide()
+            row.gameTxt:Hide()
+
+            local showingHostBtns = isHost and not isMeRow and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT)
+            if showingHostBtns then
                 local pName = p.name
                 local pStack = stack
                 row.depBtn:SetScript("OnClick", function()
@@ -4001,10 +5596,14 @@ function UI:RefreshSessionRoster(st)
                     row.depBtn:ClearAllPoints()
                     row.depBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
                 end
+            else
+                row.gameTxt:SetText(statusStr)
+                row.gameTxt:Show()
             end
 
-            row._tooltipTitle = p.name
-            row._tooltipBody = (p.resultText and p.resultText ~= "") and p.resultText or ("Table Bank stack: " .. FG:FormatMoneyPlain(stack, stack < 0))
+            local betLine = isRail and ("Backing: " .. FG:ShortName(p.backTarget or "?")) or (p.resultText or "")
+            row._tooltipTitle = FG:ShortName(p.name)
+            row._tooltipBody = (betLine ~= "" and (betLine .. "\n") or "") .. "Table Bank stack: " .. FG:FormatMoneyPlain(stack, stack < 0)
             row:Show()
         else
             row:Hide()
@@ -4123,6 +5722,7 @@ function UI:BuildBankView(parent)
     local jrnCard = T:Card(body, { eyebrow = "FINANCIAL JOURNAL", pad = 12 })
     jrnCard:SetPoint("TOPLEFT", acctCard, "BOTTOMLEFT", 0, -10)
     jrnCard:SetPoint("BOTTOMRIGHT", body, "BOTTOMRIGHT", 0, 0)
+    self.bankJrnCard = jrnCard
 
     local jrnHint = jrnCard:CreateFontString(nil, "OVERLAY")
     jrnHint:SetFontObject(T.F.small)
@@ -4267,6 +5867,8 @@ function UI:RefreshBankView(st)
                     FG.Trade:OpenTradeWithPlayer(tName, "DEPOSIT", st.betCopper)
                 end)
                 row.depBtn:Show()
+                row.cashBtn:SetLabel("Cash out")
+                row.cashBtn:SetTooltip("Cash Out Player", "Open trade to return " .. FG:FormatMoneyPlain(balAmt) .. " from Table Bank to " .. FG:ShortName(tName) .. ".")
                 row.cashBtn:SetShown(balAmt > 0)
                 if balAmt > 0 then
                     row.cashBtn:SetScript("OnClick", function()
@@ -4321,10 +5923,15 @@ function UI:RefreshBankView(st)
                     FG.Trade:OpenTradeWithPlayer(st.host, "DEPOSIT", need > 0 and need or betNeed)
                 end)
                 row.depBtn:Show()
+                row.cashBtn:SetLabel("Req. Cash")
+                row.cashBtn:SetTooltip("Request Cash Out", "Notify " .. FG:ShortName(st.host) .. " that you want to cash out your " .. FG:FormatMoneyPlain(myBal) .. " stack and open trade.")
                 row.cashBtn:SetShown(myBal > 0)
                 if myBal > 0 then
                     row.cashBtn:SetScript("OnClick", function()
-                        FG:PlaySound("CLICK")
+                        FG:PlaySound("COIN")
+                        if st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT then
+                            G:SendNextRoundVote("CASH")
+                        end
                         FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBal)
                     end)
                     row.depBtn:ClearAllPoints()
@@ -4340,9 +5947,22 @@ function UI:RefreshBankView(st)
         end
     end
 
-    -- Financial Journal Table
-    local journal = FG.Ledger and FG.Ledger:GetJournal() or {}
+    -- Financial Journal Table (Host sees full Escrow Journal; Players see ONLY their own transactions!)
+    local rawJournal = FG.Ledger and FG.Ledger:GetJournal() or {}
+    local journal = rawJournal
+    if not isHost then
+        journal = {}
+        for i = 1, #rawJournal do
+            local j = rawJournal[i]
+            if j and j.counterparty and FG:IsMe(j.counterparty) then
+                table.insert(journal, j)
+            end
+        end
+    end
     local jTotal = #journal
+    if self.bankJrnCard and self.bankJrnCard.eyebrow then
+        self.bankJrnCard.eyebrow:SetText((isHost and "FINANCIAL JOURNAL · " or "YOUR TRANSACTIONS · ") .. jTotal)
+    end
     local jMax = math.max(0, jTotal - BANK_JRN_VISIBLE)
     self.bankJrnOffset = math.max(0, math.min(jMax, self.bankJrnOffset or 0))
     self.bankJrnTable:SetEmptyShown(jTotal == 0)
@@ -4569,7 +6189,7 @@ end
 
 function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
     local T = FG.Theme
-    if not self.visualDie1 or not self.visualDie2 or not self.diceRollBox then return end
+    if not self.visualDie1 or not self.visualDie2 or not self.diceRollBox or not self.diceFelt then return end
     if self.diceAnimTicker and self.diceAnimTicker.Cancel then
         self.diceAnimTicker:Cancel()
         self.diceAnimTicker = nil
@@ -4582,21 +6202,69 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
     local ceiling = math.max(1, tonumber(maxRoll) or 1000)
     local target = tonumber(finalRoll) or 1
     local ticks = 0
-    local maxTicks = 13
+    local maxTicks = 16
 
-    self.diceRollWhoTxt:SetText(who .. " rolling...")
+    -- Bring up this player's 3D character model and play their THROW animation!
+    if self.diceRollerModel and rollerName then
+        if self._diceRollerShown ~= rollerName then
+            self._diceRollerShown = rollerName
+            self:ApplyTugPlayerModel(self.diceRollerModel, rollerName, 0.72, ANIM_READY)
+        end
+        if self.diceRollerModel.SetAnimation then
+            self.diceRollerModel:SetAnimation(51) -- Cast/Throw motion!
+        end
+        if self.diceRollerNameTxt then
+            local cr, cg, cb = FG:GetClassColorRGB(rollerName)
+            self.diceRollerNameTxt:SetTextColor(cr, cg, cb, 1)
+            self.diceRollerNameTxt:SetText(FG:IsMe(rollerName) and "YOU (Rolling!)" or who)
+        end
+        if self.diceRollerCard then
+            self.diceRollerCard._border:SetColor(T.C.gold)
+        end
+    end
+
+    self.diceRollWhoTxt:SetText(who .. " throws...")
     self.diceRollBox._glow:Hide()
+    if self.visualDie1._glow then self.visualDie1._glow:Hide() end
+    if self.visualDie2._glow then self.visualDie2._glow:Hide() end
 
-    self.diceAnimTicker = FG:NewTicker(0.065, function()
+    self.diceAnimTicker = FG:NewTicker(0.048, function()
         ticks = ticks + 1
         local done = (ticks >= maxTicks)
-        local bounceY = done and 0 or (((ticks % 2 == 0) and 6 or -5))
-        local bounceX = done and 0 or (((ticks % 3 == 0) and 4 or -3))
+        local t = ticks / maxTicks
+
+        -- Parabolic throw arc launching from the 3D character on the left across the rolling felt!
+        local easeX = 1 - (1 - t) * (1 - t)
+        local x1 = -112 + easeX * 70
+        local x2 = -98 + easeX * 140
+        local damp = math.max(0, 1 - t)
+        local bounce1 = done and 4 or (math.abs(math.sin(t * math.pi * 2.5)) * 34 * damp + 2)
+        local bounce2 = done and -4 or (math.abs(math.sin(t * math.pi * 3.0 + 0.6)) * 38 * damp - 4)
 
         self.visualDie1:ClearAllPoints()
-        self.visualDie1:SetPoint("CENTER", self.diceRollBox, "CENTER", -168 + bounceX, bounceY)
+        self.visualDie1:SetPoint("CENTER", self.diceFelt, "CENTER", math.floor(x1), math.floor(bounce1))
         self.visualDie2:ClearAllPoints()
-        self.visualDie2:SetPoint("CENTER", self.diceRollBox, "CENTER", 168 - bounceX, -bounceY)
+        self.visualDie2:SetPoint("CENTER", self.diceFelt, "CENTER", math.floor(x2), math.floor(bounce2))
+
+        -- Dynamic 3D shadow scaling & 3D bevel shifting during tumble!
+        if self.visualDie1._shadow then
+            local sc1 = math.max(0.55, 1 - (bounce1 / 65))
+            self.visualDie1._shadow:SetSize(math.floor(52 * sc1), math.floor(14 * sc1))
+            self.visualDie1._shadow:ClearAllPoints()
+            self.visualDie1._shadow:SetPoint("BOTTOM", self.visualDie1, "BOTTOM", 3, -9 - math.floor(bounce1 * 0.45))
+        end
+        if self.visualDie2._shadow then
+            local sc2 = math.max(0.55, 1 - (math.max(0, bounce2) / 65))
+            self.visualDie2._shadow:SetSize(math.floor(52 * sc2), math.floor(14 * sc2))
+            self.visualDie2._shadow:ClearAllPoints()
+            self.visualDie2._shadow:SetPoint("BOTTOM", self.visualDie2, "BOTTOM", 3, -9 - math.floor(math.max(0, bounce2) * 0.45))
+        end
+
+        -- Subtle 3D tumbling perspective squash/depth on mid-air frames
+        local d1w = done and 52 or (46 + ((ticks % 3) * 3))
+        local d2w = done and 52 or (46 + (((ticks + 1) % 3) * 3))
+        self.visualDie1:SetSize(d1w, 52)
+        self.visualDie2:SetSize(d2w, 52)
 
         if done then
             local f1 = (target == 1) and 1 or ((target % 6) + 1)
@@ -4604,6 +6272,14 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
             local isDeathOne = (target == 1 and FG.Games.state.game == FG.GAMES.DEATHROLL)
             self:SetDieFace(self.visualDie1, f1, isDeathOne)
             self:SetDieFace(self.visualDie2, f2, isDeathOne)
+            if self.visualDie1._glow then
+                self.visualDie1._glow:SetColor(isDeathOne and T.C.crimson or T.C.gold, 0.40)
+                self.visualDie1._glow:Show(false)
+            end
+            if self.visualDie2._glow then
+                self.visualDie2._glow:SetColor(isDeathOne and T.C.crimson or T.C.gold, 0.40)
+                self.visualDie2._glow:Show(false)
+            end
             FG:PlaySound(isDeathOne and "LOSE" or "DICE_STOP")
             local col = isDeathOne and T.C.crimsonText or T.C.goldText
             self.diceRollNumTxt:SetTextColor(col[1], col[2], col[3], 1)
@@ -4612,6 +6288,25 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
             self.diceRollBox._border:SetColor(isDeathOne and T.C.crimson or T.C.emerald)
             if isDeathOne then self.diceRollBox._glow:Show(false) end
 
+            -- 3D Character reaction pose (CHEER on huge roll, DEATH/WOUND on Deathroll 1!)
+            if self.diceRollerModel and self.diceRollerModel.SetAnimation then
+                if isDeathOne then
+                    self.diceRollerModel._fgIdleAnim = 1
+                    self.diceRollerModel:SetAnimation(1)
+                elseif target >= math.max(800, ceiling * 0.85) then
+                    self.diceRollerModel._fgIdleAnim = 68
+                    self.diceRollerModel:SetAnimation(68)
+                else
+                    self.diceRollerModel._fgIdleAnim = ANIM_READY
+                end
+            end
+            if self.diceRollerCard then
+                self.diceRollerCard._border:SetColor(isDeathOne and T.C.crimson or T.C.emerald)
+            end
+            if self.diceRollerNameTxt then
+                self.diceRollerNameTxt:SetText(who .. " rolled " .. tostring(target))
+            end
+
             if FG.Games.state.game == FG.GAMES.DICE and target >= 800 and FG:IsMe(rollerName) then
                 local tier = (target >= 900) and "MEGA" or "WIN"
                 local hdr = (target >= 900) and ("MONSTER ROLL " .. target .. "!") or ("HIGH ROLL " .. target)
@@ -4619,7 +6314,7 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
             end
             self.diceAnimTicker = nil
         else
-            if ticks % 3 == 0 then FG:PlaySound("DICE_TICK") end
+            if ticks % 4 == 0 then FG:PlaySound("DICE_TICK") end
             self:SetDieFace(self.visualDie1, math.random(1, 6), false)
             self:SetDieFace(self.visualDie2, math.random(1, 6), false)
             self.diceRollNumTxt:SetTextColor(T.C.text[1], T.C.text[2], T.C.text[3], 1)
@@ -5508,7 +7203,8 @@ function UI:Refresh()
     -- Header Mode / Sync Pill
     if FG.simMode then
         self.modePill:SetTone("violet")
-        self.modePill:SetText(string.format("SIM · %d-MAN", FG.simSize or 4))
+        local suffix = FG.simAsPlayer and " · PLR" or ""
+        self.modePill:SetText(string.format("SIM · %d-MAN%s", FG.simSize or 4, suffix))
     elseif not inGroup then
         self.modePill:SetTone("neutral")
         self.modePill:SetText("SOLO")
@@ -5517,6 +7213,19 @@ function UI:Refresh()
         local gtype = FG:GetGroupType()
         self.modePill:SetTone((synced == total) and "emerald" or "azure")
         self.modePill:SetText(string.format("%s · %d/%d", gtype, synced, total))
+    end
+
+    if self.simPlayerBar then
+        local showSimPlr = (FG.simMode and FG.simAsPlayer and hasSession) and true or false
+        self.simPlayerBar:SetShown(showSimPlr)
+        if showSimPlr then
+            local st = G.state
+            local canDeal = (st.phase == FG.PHASE.LOBBY and G:CanStartRound()) or (st.phase == FG.PHASE.PAYOUT)
+            self.simPlayerBar.dealBtn:SetEnabledState(canDeal and true or false)
+            self.simPlayerBar.dealBtn:SetLabel(st.phase == FG.PHASE.PAYOUT and "Bot: Next" or "Bot: Force")
+            self.simPlayerBar.lobbyBtn:SetEnabledState(st.phase ~= FG.PHASE.LOBBY)
+            self.simPlayerBar.stakeBtn:SetEnabledState(st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT)
+        end
     end
 
     if self.soloSimSizeSeg and not inGroup then
@@ -5557,6 +7266,7 @@ function UI:Refresh()
 
     local showTable = hasSession and (self.activeMainView == "TABLE")
     local showBank = hasSession and (self.activeMainView == "BANK")
+    local showDrawer = showTable and self:IsRosterDrawerOpen()
 
     -- Strictly SetShown (NEVER hide & re-show already visible panels so 3D models stay alive!)
     self.soloPanel:SetShown(not inGroup)
@@ -5565,7 +7275,8 @@ function UI:Refresh()
     self.contextStrip:SetShown(hasSession)
     self.stageCard:SetShown(showTable)
     self.actionBar:SetShown(showTable)
-    self.rosterCard:SetShown(showTable)
+    self.rosterCard:SetShown(showDrawer)
+    if not showTable and self.tugMeter then self.tugMeter:Hide() end
     self.bankView:SetShown(showBank)
 
     if not inGroup then return end
@@ -5583,7 +7294,9 @@ function UI:Refresh()
     else
         self:RefreshStage(st)
         self:RefreshActionBar(st)
-        self:RefreshSessionRoster(st)
+        if showDrawer then
+            self:RefreshSessionRoster(st)
+        end
     end
 end
 
@@ -5600,13 +7313,14 @@ function UI:RefreshStage(st)
     local isSlots = (not isLobby and st.game == FG.GAMES.SLOTS)
     local isBattle = (not isLobby and st.game == FG.GAMES.BATTLE)
     local isRace = (not isLobby and st.game == FG.GAMES.RACE)
+    local isTug = (not isLobby and st.game == FG.GAMES.TUG)
 
     -- Surface themes on stageCard
     local useFelt = isBJ or isHoldem
     self.stageCard._felt:SetShown(useFelt)
     self.stageCard._feltRail:SetShown(useFelt)
-    self.stageCard._washL:SetShown(isBattle)
-    self.stageCard._washR:SetShown(isBattle)
+    self.stageCard._washL:SetShown(isBattle or isTug)
+    self.stageCard._washR:SetShown(isBattle or isTug)
 
     if isDice then
         local c = (st.game == FG.GAMES.DEATHROLL) and T.C.crimson or T.C.gold
@@ -5636,6 +7350,19 @@ function UI:RefreshStage(st)
     self.stageSlots:SetShown(isSlots)
     self.stageBattle:SetShown(isBattle)
     self.stageRace:SetShown(isRace)
+    if self.stageTug then self.stageTug:SetShown(isTug) end
+    if not isTug or st.phase ~= FG.PHASE.PLAYING then
+        self:SetTugKeyboardActive(false)
+    end
+    if self.tugMeter then
+        if isTug and (st.phase == FG.PHASE.PLAYING or st.phase == FG.PHASE.PAYOUT) and not self._tugMeterDismissed then
+            self.tugMeter:Show()
+            self:RefreshTugMeter(st)
+        else
+            self.tugMeter:Hide()
+            if not isTug then self._tugMeterDismissed = false end
+        end
+    end
     if not isBattle and (self.battleAnimTicker or self._battleFxTicker or self._battlePendingStart) then
         self._battlePendingStart = false
         self._battleRunId = (self._battleRunId or 0) + 1
@@ -5669,7 +7396,10 @@ function UI:RefreshStage(st)
         self:RefreshStageBattle(st)
     elseif isRace then
         self:RefreshStageRace(st)
+    elseif isTug then
+        self:RefreshStageTug(st)
     end
+    self:RefreshBetBoard(st)
 end
 
 function UI:RefreshStageLobby(st)
@@ -5702,14 +7432,24 @@ function UI:RefreshStageLobby(st)
 
     local isBat = (st.game == FG.GAMES.BATTLE)
     local isRace = (st.game == FG.GAMES.RACE)
-    self.lobbyStd:SetShown(not isBat and not isRace)
+    local isTug = (st.game == FG.GAMES.TUG)
+    self.lobbyStd:SetShown(not isBat and not isRace and not isTug)
     self.lobbyBattle:SetShown(isBat)
     self.lobbyRace:SetShown(isRace)
+    if self.lobbyTug then self.lobbyTug:SetShown(isTug) end
     if not isBat then
         self._lobbyBattleLoaded = false
     end
     if not isRace then
         self._lobbyRaceLoaded = false
+    end
+    if not isTug then
+        self._lobbyTugKey = nil
+    end
+
+    if isTug then
+        self:RefreshLobbyTug(st)
+        return
     end
 
     if isRace then
@@ -5780,7 +7520,7 @@ function UI:RefreshStageLobby(st)
         end
 
         if self.racePickCard and self.racePickCard.eyebrow then
-            self.racePickCard.eyebrow:SetText(isMeRail and "PICK A MOUNT TO BACK" or "CHOOSE YOUR MOUNT")
+            self.racePickCard.eyebrow:SetText(isMeRail and "SIDE BETTOR MODE" or "CHOOSE YOUR MOUNT")
         end
 
         if not isMeRail then
@@ -5813,36 +7553,8 @@ function UI:RefreshStageLobby(st)
             end
         end
 
-        for i = 1, #(self.raceRailTiles or {}) do
-            local rTile = self.raceRailTiles[i]
-            local sp = isMeRail and seats[i] or nil
-            if sp then
-                local smt = G:GetRaceMount(sp.mountId)
-                local slc = G:GetRaceLaneColor(i)
-                local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
-                local sel = (me and me.backTarget == sp.name)
-                local bCnt = G:GetRailBackersCount(sp.name)
-                rTile._targetName = sp.name
-                rTile._selected = sel
-                rTile._laneRgb = slc.rgb
-                rTile.icon:SetTexture(smt.icon)
-                rTile.topTxt:SetText(string.format("%s#%d %s|r", slc.hex, i, smName))
-                rTile.subTxt:SetText(FG:ShortName(sp.name) .. (bCnt > 0 and (" · " .. bCnt .. " rail") or ""))
-                if sel then
-                    rTile._border:SetColor(T.C.emerald)
-                    rTile._border:SetThickness(2)
-                    rTile._bg:SetVertexColor(T.C.emerald[1] * 0.14 + T.C.bg2[1] * 0.86, T.C.emerald[2] * 0.14 + T.C.bg2[2] * 0.86, T.C.emerald[3] * 0.14 + T.C.bg2[3] * 0.86, 1)
-                    rTile._glow:Show(false)
-                else
-                    rTile._border:SetColor({ slc.rgb[1], slc.rgb[2], slc.rgb[3], 0.42 })
-                    rTile._border:SetThickness(1)
-                    rTile._bg:SetVertexColor(T.C.inset[1], T.C.inset[2], T.C.inset[3], 1)
-                    rTile._glow:Hide()
-                end
-                rTile:Show()
-            else
-                rTile:Hide()
-            end
+        if self.raceRailGuide then
+            self.raceRailGuide:SetShown(isMeRail)
         end
 
         self.raceRakeLbl:SetShown(isHost)
@@ -5994,49 +7706,9 @@ function UI:RefreshStageLobby(st)
         end
     end
 
-    -- Refresh Raid Seat-Cap / Rail Betting Strip for Standard Lobby games
+    -- Old lobbyRailBar retired: the unified Live Seating & Backing Board below handles all seat picking & role toggling!
     if self.lobbyRailBar then
-        local rb = self.lobbyRailBar
-        local me = G:GetMyPlayerEntry()
-        if me and G:SupportsRailBetting(st.game) then
-            local seats = G:GetSeatPlayers(false)
-            local maxS = G:GetMaxActiveSeats(st.game)
-            local isRail = (me.role == "RAIL")
-            local isHouseBetBehind = (st.game == FG.GAMES.BLACKJACK or st.game == FG.GAMES.SLOTS)
-            if isRail then
-                local tgtShort = (me.backTarget and me.backTarget ~= "") and FG:ShortName(me.backTarget) or "Seat 1"
-                rb._border:SetColor({ T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.70 })
-                rb.title:SetWidth(186)
-                rb.sub:SetWidth(186)
-                rb.title:SetText(T:Hex("azure") .. "RAIL · BACKING " .. string.upper(tgtShort) .. "|r")
-                rb.sub:SetText(isHouseBetBehind
-                    and ("Mirrors " .. tgtShort .. "'s payout vs House")
-                    or ("Splits Rail Pot if " .. tgtShort .. " wins"))
-                rb.pickBtn:Show()
-                rb.pickBtn:SetEnabledState(#seats > 1)
-                rb.roleBtn:SetVariant(#seats < maxS and "primary" or "secondary")
-                rb.roleBtn:SetLabel(#seats < maxS and "Take Seat" or (maxS .. "/" .. maxS .. " Full"))
-                rb.roleBtn:SetEnabledState(#seats < maxS)
-                rb.roleBtn:SetTooltip("Take Active Seat", #seats < maxS and "Move into an open active seat." or ("All " .. maxS .. " active seats are full. Bet on the Rail instead!"))
-            else
-                local mySeatIdx = G:GetPlayerSeatIndex(me.name) or 1
-                rb._border:SetColor(T.C.line1)
-                rb.title:SetWidth(274)
-                rb.sub:SetWidth(274)
-                rb.title:SetText(T:Hex("emerald") .. "SEATED · SEAT #" .. mySeatIdx .. " OF " .. maxS .. "|r")
-                rb.sub:SetText(isHouseBetBehind
-                    and ("Max " .. maxS .. " seats · Extras Bet Behind on Rail")
-                    or ("Max " .. maxS .. " seats · Extras bet in Rail Side-Pot"))
-                rb.pickBtn:Hide()
-                rb.roleBtn:SetVariant("secondary")
-                rb.roleBtn:SetLabel("Move to Rail")
-                rb.roleBtn:SetEnabledState(#seats > 1)
-                rb.roleBtn:SetTooltip("Move to Rail Betting", "Give up your active seat and bet behind another seated player instead.")
-            end
-            rb:Show()
-        else
-            rb:Hide()
-        end
+        self.lobbyRailBar:Hide()
     end
 
     -- Settings Card (Host interactive vs Player read-only KV rows)
@@ -6165,12 +7837,15 @@ function UI:RefreshStageBlackjack(st)
         self.bjDealerChip:SetText(tostring(dTot))
     end
 
-    -- Player Seat Plates (up to 4 active SEAT players, centered by count; RAIL bettors bet behind them!)
+    -- 4 Unified Interactive Blackjack Seat Plates (cards + result + Side Bets + Open Seat slots — NO duplicate bottom grid!)
     local players = G:GetSeatPlayers(false)
+    local rails = G:GetRailPlayers(false)
     local curTurn = G:GetCurrentTurnPlayer()
     local me = G:GetMyPlayerEntry()
-    local count = math.min(4, #players)
-    local totalW = count * 148 + math.max(0, count - 1) * 10
+    local isMeRail = (me ~= nil and me.role == "RAIL")
+    local showOpenSlots = false
+    local shownSlots = math.max(1, math.min(4, #players))
+    local totalW = shownSlots * 154 + math.max(0, shownSlots - 1) * 8
     local startX = math.floor((STAGE_W - totalW) / 2)
 
     for s = 1, 4 do
@@ -6178,42 +7853,93 @@ function UI:RefreshStageBlackjack(st)
         local pl = players[s]
         if pl then
             plate:ClearAllPoints()
-            plate:SetPoint("TOPLEFT", self.stageBlackjack, "TOPLEFT", startX + (s - 1) * 158, -120)
+            plate:SetPoint("TOPLEFT", self.stageBlackjack, "TOPLEFT", startX + (s - 1) * 162, -118)
             local isTurn = (st.phase == FG.PHASE.PLAYING and curTurn ~= nil and curTurn.name == pl.name)
             local isMe = FG:IsMe(pl.name)
-            local isMyPick = (me and me.role == "RAIL" and me.backTarget == pl.name)
-            local backCnt = G:GetRailBackersCount(pl.name)
+            local isMyPick = (isMeRail and me.backTarget == pl.name)
+            local isMyNext = (isMeRail and me.nextBackTarget == pl.name)
+            local backers = G:GetRailBackers(pl.name)
+
+            plate._isOpenSeat = false
+            plate._canClick = (isMeRail and st.phase == FG.PHASE.PLAYING)
+            plate._targetName = pl.name
+            plate._isMyBet = isMyPick
+            plate.openTxt:Hide()
+            plate.openSub:Hide()
+            plate.sDiv:Show()
+            plate.sideHdr:Show()
+            plate.sideList:Show()
+            plate.footChip:Show()
 
             local cr, cg, cb = FG:GetClassColorRGB(pl.name)
             plate.nameTxt:SetTextColor(cr, cg, cb, 1)
             plate.nameTxt:SetText(FG:ShortName(pl.name))
 
-            if pl.doubled then
+            if isMyPick then
+                plate.tagChip:SetTone(st.phase == FG.PHASE.PAYOUT and (pl.net or 0) > 0 and "solidGold" or "emerald")
+                plate.tagChip:SetText(st.phase == FG.PHASE.PAYOUT and (pl.net or 0) > 0 and "YOU WON!" or "YOUR BET")
+                plate.tagChip:Show()
+            elseif isMyNext then
+                plate.tagChip:SetTone("azure")
+                plate.tagChip:SetText("NEXT")
+                plate.tagChip:Show()
+            elseif pl.doubled then
                 plate.tagChip:SetTone("gold")
                 plate.tagChip:SetText("2X")
                 plate.tagChip:Show()
-            elseif isMyPick then
-                plate.tagChip:SetTone("azure")
-                plate.tagChip:SetText(backCnt > 1 and ("BACKED +" .. (backCnt - 1)) or "YOUR BET")
-                plate.tagChip:Show()
             elseif isMe then
                 plate.tagChip:SetTone("solidGold")
-                plate.tagChip:SetText(backCnt > 0 and ("YOU +" .. backCnt) or "YOU")
-                plate.tagChip:Show()
-            elseif backCnt > 0 then
-                plate.tagChip:SetTone("azure")
-                plate.tagChip:SetText("+" .. backCnt .. " RAIL")
+                plate.tagChip:SetText("YOU")
                 plate.tagChip:Show()
             else
                 plate.tagChip:Hide()
             end
+            plate.nameTxt:SetWidth(plate.tagChip:IsShown() and math.max(58, 138 - plate.tagChip:GetWidth()) or 138)
 
             local pCards = pl.cards or {}
             local cShown = math.min(#pCards, 5)
             for c = 1, 5 do
                 self:RenderPlayingCard(plate.cards[c], (c <= cShown) and pCards[c] or nil)
             end
-            self:LayoutCardFan(plate.cards, cShown, plate, -28, 34, 20, plate)
+            self:LayoutCardFan(plate.cards, cShown, plate, -32, 34, 20, plate)
+
+            -- Side Bets / Bet Behind List right inside the Blackjack seat plate!
+            if #backers == 0 then
+                plate.sideHdr:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+                plate.sideHdr:SetText("BET BEHIND (0)")
+                plate.sideList:SetText(T:Hex("muted") .. (isMeRail and "Click this seat to Bet Behind!" or "No side bettors yet") .. "|r")
+            else
+                local hc = isMyPick and T.C.emeraldText or T.C.azureText
+                plate.sideHdr:SetTextColor(hc[1], hc[2], hc[3], 1)
+                plate.sideHdr:SetText("BET BEHIND (" .. #backers .. ")")
+                local bNames = {}
+                for b = 1, math.min(6, #backers) do
+                    if FG:IsMe(backers[b].name) then
+                        table.insert(bNames, T:Hex("gold") .. "YOU|r")
+                    else
+                        table.insert(bNames, FG:FirstName(backers[b].name))
+                    end
+                end
+                if #backers > 6 then table.insert(bNames, "+" .. (#backers - 6)) end
+                plate.sideList:SetText(table.concat(bNames, ", "))
+            end
+
+            -- Full hover tooltip with every side bettor's full name
+            plate._ttTitle = "Seat #" .. s .. " — " .. FG:ShortName(pl.name)
+            local ttLines = {}
+            if #backers > 0 then
+                local fullN = {}
+                for b = 1, #backers do table.insert(fullN, FG:IsMe(backers[b].name) and "YOU" or FG:ShortName(backers[b].name)) end
+                table.insert(ttLines, "Betting Behind (" .. #backers .. "): " .. table.concat(fullN, ", "))
+            else
+                table.insert(ttLines, "No players betting behind this seat.")
+            end
+            if isMeRail then
+                table.insert(ttLines, (st.phase == FG.PHASE.PAYOUT)
+                    and "Click to Bet Behind this seat next hand!"
+                    or "Click to queue this seat as your Bet Behind for next hand!")
+            end
+            plate._ttBody = table.concat(ttLines, "\n")
 
             local tot, soft, isBJ = G:ScoreBlackjackHand(pCards)
             if st.phase == FG.PHASE.PAYOUT then
@@ -6221,21 +7947,23 @@ function UI:RefreshStageBlackjack(st)
                 if net > 0 then
                     plate.footChip:SetTone("emerald")
                     plate.footChip:SetText("+" .. FG:FormatMoneyPlain(net))
-                    plate._border:SetColor({ T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.85 })
+                    plate._idleBorder = isMyPick and T.C.emerald or { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.85 }
                     plate:SetAlpha(1)
                 elseif net < 0 then
                     plate.footChip:SetTone("crimson")
                     plate.footChip:SetText(FG:FormatMoneyPlain(net))
-                    plate._border:SetColor({ T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.55 })
-                    plate:SetAlpha(0.85)
+                    plate._idleBorder = isMyPick and T.C.emerald or { T.C.crimson[1], T.C.crimson[2], T.C.crimson[3], 0.55 }
+                    plate:SetAlpha(isMyPick and 1 or 0.86)
                 else
                     plate.footChip:SetTone("neutral")
                     plate.footChip:SetText("PUSH")
-                    plate._border:SetColor({ 1, 1, 1, 0.22 })
+                    plate._idleBorder = isMyPick and T.C.emerald or { 1, 1, 1, 0.22 }
                     plate:SetAlpha(1)
                 end
-                plate._glow:Hide()
-                plate._hdrBg:SetVertexColor(0, 0, 0, 0.16)
+                plate._border:SetColor(plate._idleBorder)
+                plate._border:SetThickness((isMyPick or isMyNext or net > 0) and 2 or 1)
+                plate._glow:SetShown(isMyPick, false)
+                plate._hdrBg:SetVertexColor(isMyPick and T.C.emerald[1] or 0, isMyPick and T.C.emerald[2] or 0, isMyPick and T.C.emerald[3] or 0, isMyPick and 0.18 or 0.22)
             else
                 plate:SetAlpha(1)
                 if isBJ then
@@ -6247,18 +7975,73 @@ function UI:RefreshStageBlackjack(st)
                 else
                     plate.footChip:SetTone("neutral"); plate.footChip:SetText((soft and "SOFT " or "") .. tot)
                 end
-                plate._border:SetColor(isTurn and T.C.emerald or { 1, 1, 1, 0.08 })
-                plate._glow:SetShown(isTurn, true)
+                plate._idleBorder = isMyPick and T.C.emerald or (isMyNext and T.C.azure or (isTurn and T.C.gold or { 1, 1, 1, 0.10 }))
+                plate._border:SetColor(plate._idleBorder)
+                plate._border:SetThickness((isTurn or isMyPick or isMyNext) and 2 or 1)
+                plate._glow:SetColor(isTurn and T.C.gold or T.C.emerald, 0.30)
+                plate._glow:SetShown(isTurn or isMyPick, isTurn)
                 if isTurn then
-                    plate._hdrBg:SetVertexColor(T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.16)
+                    plate._hdrBg:SetVertexColor(T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.22)
+                elseif isMyPick then
+                    plate._hdrBg:SetVertexColor(T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.18)
                 else
-                    plate._hdrBg:SetVertexColor(0, 0, 0, 0.16)
+                    plate._hdrBg:SetVertexColor(0, 0, 0, 0.22)
                 end
             end
+            plate:Show()
+        elseif showOpenSlots and s <= shownSlots then
+            -- Render "+ OPEN SEAT" right on the Blackjack felt!
+            plate:ClearAllPoints()
+            plate:SetPoint("TOPLEFT", self.stageBlackjack, "TOPLEFT", startX + (s - 1) * 162, -118)
+            local canTake = (not me) or isMeRail
+            plate._isOpenSeat = canTake
+            plate._canClick = canTake
+            plate._targetName = nil
+            plate._isMyBet = false
+            plate._idleBorder = canTake and { T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.55 } or { 1, 1, 1, 0.10 }
+            plate._border:SetColor(plate._idleBorder)
+            plate._border:SetThickness(1)
+            plate._glow:Hide()
+            plate._hdrBg:SetVertexColor(0, 0, 0, 0.16)
+            plate:SetAlpha(0.85)
+            plate.nameTxt:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+            plate.nameTxt:SetWidth(138)
+            plate.nameTxt:SetText("Seat #" .. s)
+            plate.tagChip:Hide()
+            for c = 1, 5 do plate.cards[c]:Hide() end
+            plate.footChip:Hide()
+            plate.sDiv:Hide()
+            plate.sideHdr:Hide()
+            plate.sideList:Hide()
+            plate.openTxt:Show()
+            plate.openSub:SetText(canTake and "Click to claim seat!" or "Open for next hand")
+            plate.openSub:Show()
+            plate._ttTitle = "Open Blackjack Seat #" .. s
+            plate._ttBody = canTake and "Click to move into this open seat and play your own Blackjack hand!" or "Available seat for another raid member."
             plate:Show()
         else
             plate:Hide()
         end
+    end
+
+    -- Refresh Bottom Blackjack Bet-Behind Bar
+    if self.bjBottomBar then
+        local bb = self.bjBottomBar
+        if isMeRail then
+            local qNote = (me.nextBackTarget and me.nextBackTarget ~= "") and (" · Next: " .. FG:FirstName(me.nextBackTarget)) or ""
+            bb.title:SetText(T:Hex("emerald") .. "YOUR BET:|r Betting Behind " .. T:Hex("gold") .. FG:ShortName(me.backTarget or "Seat 1") .. "|r" .. T:Hex("azure") .. qNote .. "|r")
+            bb.sub:SetText((st.phase == FG.PHASE.PAYOUT)
+                and "Hand complete — click Next Round (Lobby) below to change seats or place your next bet!"
+                or "Mirrors your backed seat's Win / Blackjack / Push vs Dealer · Click any seat above to queue next hand.")
+        elseif me then
+            local myBackers = G:GetRailBackers(me.name)
+            bb.title:SetText(T:Hex("gold") .. "YOUR SEAT|r · " .. (#myBackers > 0 and (T:Hex("azure") .. #myBackers .. " player(s) betting behind YOU|r") or (T:Hex("muted") .. #players .. "/4 seats · " .. #rails .. " betting behind|r")))
+            bb.sub:SetText("Play your hand against the Dealer — anyone betting behind you shares your exact win/loss result!")
+        else
+            bb.title:SetText(T:Hex("text") .. "BLACKJACK TABLE|r · " .. #players .. "/4 seats · " .. #rails .. " betting behind")
+            bb.sub:SetText(G:IsHost() and "You are the Dealer (House) — covering all active seats & Bet-Behind players." or "Return to Lobby to join an open seat or Bet Behind any player.")
+        end
+        bb.roleBtn:Hide()
     end
 end
 
@@ -6306,6 +8089,7 @@ function UI:RefreshStageHoldem(st)
             self:RenderPlayingCard(seat.cards[2], showFace and (op.cards and op.cards[2]) or "??")
 
             local cr, cg, cb = FG:GetClassColorRGB(op.name)
+            seat._targetName = op.name
             seat.nameTxt:SetTextColor(cr, cg, cb, 1)
             seat.nameTxt:SetText(FG:ShortName(op.name))
             seat.betTxt:SetText((op.streetBet or 0) > 0 and FG:FormatMoneyPlain(op.streetBet) or "")
@@ -6419,7 +8203,65 @@ function UI:RefreshStageDice(st)
     if isDR then self.diceModeChip:SetText(string.upper(G:GetDeathrollModeLabel())) end
     self.dicePotStat:SetValue(FG:FormatMoneyUI(st.potCopper or 0, false, 13), T.C.goldText)
 
+    -- Prominent "YOUR TURN TO ROLL!" Alert Banner + Ready-Check Chime & Chat Ping (once per turn!)
+    local myRollTurn = (st.phase == FG.PHASE.PLAYING and G:IsMyTurn())
+    if self.diceYourTurnBanner then
+        self.diceYourTurnBanner:SetShown(myRollTurn)
+        if myRollTurn then
+            self.diceYourTurnBanner.text:SetText("YOUR TURN TO ROLL (1-" .. maxR .. ") — CLICK ROLL BELOW!")
+            self.diceYourTurnBanner._glow:Show(true)
+            self.diceRollBox._border:SetColor(T.C.emerald)
+            self.diceRollBox._glow:SetColor(T.C.emerald, 0.40)
+            self.diceRollBox._glow:Show(true)
+            local alertKey = tostring(st.sessionId or 0) .. ":" .. tostring(maxR) .. ":" .. tostring(st.turnIndex or 0)
+            if self._lastRollTurnAlertKey ~= alertKey then
+                self._lastRollTurnAlertKey = alertKey
+                if PlaySound then pcall(PlaySound, 8960, "Master") end -- Classic Ready-Check chime!
+                FG:Print(FG.COLORS.GREEN .. "YOUR TURN TO ROLL!|r Click " .. FG.COLORS.GOLD .. "Roll 1-" .. maxR .. "|r or type " .. FG.COLORS.BLUE .. "/roll " .. maxR .. "|r!")
+            end
+        else
+            self.diceYourTurnBanner._glow:Hide()
+            if not self.diceAnimTicker then
+                local lr = self._lastDiceRoll
+                local isOne = (isDR and lr and lr.sessionId == st.sessionId and lr.roll == 1)
+                self.diceRollBox._border:SetColor(isOne and T.C.crimson or T.C.line2)
+                if not isOne then self.diceRollBox._glow:Hide() end
+            end
+        end
+    end
+
     if not self.diceAnimTicker then
+        -- Show the active turn roller's 3D character model stepping up to the table (or latest roller!)
+        local curRoller = nil
+        if st.phase == FG.PHASE.PLAYING then
+            local ct = G:GetCurrentTurnPlayer()
+            if ct then
+                curRoller = ct.name
+            elseif myRollTurn then
+                curRoller = FG:GetMyFullName()
+            end
+        end
+        if not curRoller and self._lastDiceRoll and self._lastDiceRoll.sessionId == st.sessionId then
+            curRoller = self._lastDiceRoll.player
+        elseif not curRoller and st.players and st.players[1] then
+            curRoller = st.players[1].name
+        end
+        if curRoller and self.diceRollerModel then
+            if self._diceRollerShown ~= curRoller then
+                self._diceRollerShown = curRoller
+                self:ApplyTugPlayerModel(self.diceRollerModel, curRoller, 0.72, ANIM_READY)
+            end
+            if self.diceRollerNameTxt then
+                local cr, cg, cb = FG:GetClassColorRGB(curRoller)
+                self.diceRollerNameTxt:SetTextColor(cr, cg, cb, 1)
+                if st.phase == FG.PHASE.PLAYING and ((isDR and G:GetCurrentTurnPlayer() and G:GetCurrentTurnPlayer().name == curRoller) or (not isDR and FG:IsMe(curRoller) and myRollTurn)) then
+                    self.diceRollerNameTxt:SetText(FG:IsMe(curRoller) and "YOU — Your Turn!" or (FG:FirstName(curRoller) .. " (Up Next)"))
+                else
+                    self.diceRollerNameTxt:SetText(FG:IsMe(curRoller) and "YOU" or FG:ShortName(curRoller))
+                end
+            end
+        end
+
         if self._lastDiceRoll and self._lastDiceRoll.sessionId == st.sessionId then
             local lr = self._lastDiceRoll
             local isOne = (isDR and lr.roll == 1)
@@ -6431,8 +8273,10 @@ function UI:RefreshStageDice(st)
             self.diceRollNumTxt:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
             self.diceRollNumTxt:SetText("1 - " .. maxR)
             self.diceRollWhoTxt:SetText("Waiting for first /roll")
-            self.diceRollBox._border:SetColor(T.C.line2)
-            self.diceRollBox._glow:Hide()
+            if not myRollTurn then
+                self.diceRollBox._border:SetColor(T.C.line2)
+                self.diceRollBox._glow:Hide()
+            end
         end
     end
 
@@ -6494,7 +8338,7 @@ function UI:RefreshStageDice(st)
     for i = 1, #chips do
         local ch = self.diceInfoChips[i]
         ch:ClearAllPoints()
-        ch:SetPoint("TOPLEFT", self.stageDice, "TOP", cx, -174)
+        ch:SetPoint("TOPLEFT", self.stageDice, "TOP", cx, -190)
         cx = cx + ch:GetWidth() + 8
     end
 end
@@ -6642,6 +8486,9 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
     local rankOf = {}
     for pos, r in ipairs(ranks) do rankOf[r.idx] = pos end
 
+    local me = G:GetMyPlayerEntry()
+    local isMeRail = (me ~= nil and me.role == "RAIL")
+
     for i = 1, #self.raceLanes do
         local lane = self.raceLanes[i]
         if i <= count then
@@ -6655,6 +8502,7 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             local mx = startX + math.floor((pct / 100) * spanX)
             local isWin = (winnerIdx == i)
             local isMe = FG:IsMe(p.name)
+            local isMyBet = (isMeRail and me.backTarget == p.name)
 
             lane.band:ClearAllPoints()
             lane.band:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", 1, topY)
@@ -6662,6 +8510,8 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             lane.band:SetHeight(laneH)
             if isWin then
                 lane.band:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.14)
+            elseif isMyBet then
+                lane.band:SetVertexColor(T.C.emerald[1], T.C.emerald[2], T.C.emerald[3], 0.14)
             elseif isMe then
                 lane.band:SetVertexColor(laneCol.rgb[1], laneCol.rgb[2], laneCol.rgb[3], 0.10)
             else
@@ -6692,15 +8542,16 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             lane.model:SetPoint("CENTER", self.raceTrack, "TOPLEFT", mx, midY + 4)
             lane.model:Show()
 
-            -- Compact Lane Nameplate inside dedicated left Starting-Stall Column (exact 1:1 lane silk color with bottom Roster!)
+            -- Compact Lane Nameplate inside dedicated left Starting-Stall Column (highlights YOUR BET with emerald border + gold *!)
             local rk = rankOf[i] or i
             local rkCol = (rk == 1) and T:Hex("gold") or T:Hex("muted")
+            local betStar = isMyBet and (T:Hex("gold") .. "*|r") or ""
             lane.plate:ClearAllPoints()
             lane.plate:SetPoint("LEFT", self.raceOverlay, "TOPLEFT", 5, midY)
-            lane.plate._border:SetColor(isWin and T.C.gold or { laneCol.rgb[1], laneCol.rgb[2], laneCol.rgb[3], isMe and 0.95 or 0.55 })
-            lane.plate._border:SetThickness((isWin or isMe) and 2 or 1)
+            lane.plate._border:SetColor(isWin and T.C.gold or (isMyBet and T.C.emerald or { laneCol.rgb[1], laneCol.rgb[2], laneCol.rgb[3], isMe and 0.95 or 0.55 }))
+            lane.plate._border:SetThickness((isWin or isMe or isMyBet) and 2 or 1)
             lane.plate:SetAlpha((winnerIdx and not isWin) and 0.55 or 1.0)
-            lane.plate.text:SetText(string.format("%s#%d|r %s%s|r", rkCol, rk, laneCol.hex, mName))
+            lane.plate.text:SetText(string.format("%s%s#%d|r %s%s|r", betStar, rkCol, rk, laneCol.hex, mName))
             lane.plate:Show()
 
             -- Surge speed-streak & floating pop right beside mount
@@ -6952,4 +8803,641 @@ function UI:RefreshStageRace(st)
         local ok = self:LoadRaceModels(players, ANIM_STAND)
         if ok then self._loadedRaceSession = st.sessionId end
     end
+end
+
+---------------------------------------------------------------------
+-- 3D Raid Tug of War: Model Renderer, Live Rope Physics & A/D Controls
+---------------------------------------------------------------------
+function UI:SetTugKeyboardActive(active)
+    local kf = self.tugKeyFrame
+    if not kf then return end
+    local want = active and true or false
+    if self._tugKbActive == want then return end
+    self._tugKbActive = want
+    if kf.EnableKeyboard then
+        pcall(kf.EnableKeyboard, kf, want)
+    end
+    if kf.SetPropagateKeyboardInput and not (InCombatLockdown and InCombatLockdown()) then
+        pcall(kf.SetPropagateKeyboardInput, kf, true)
+    end
+end
+
+function UI:ApplyTugPlayerModel(mdl, fullName, facingRad, animId)
+    if not mdl or not fullName then return false end
+    local fb = mdl._fb
+    local fallbackMeta = FG.Games and FG.Games:GetTugBotModel(fullName) or { displayId = 4527, camScale = 0.92, posZ = -0.05, icon = FG.ICONS.SWORDS }
+
+    if mdl.SetKeepModelOnHide then pcall(mdl.SetKeepModelOnHide, mdl, true) end
+    if mdl.ClearModel then mdl:ClearModel() end
+
+    local function ApplyPose(m)
+        if not m then return end
+        if m.SetPortraitZoom then m:SetPortraitZoom(0) end
+        if m.SetPosition then m:SetPosition(0, 0, fallbackMeta.posZ or -0.05) end
+        if m.SetCamDistanceScale then m:SetCamDistanceScale((fallbackMeta.camScale or 0.94) + 0.16) end
+        if m.RefreshCamera then m:RefreshCamera() end
+        if m.SetFacing then m:SetFacing(facingRad) end
+        if m.SetAnimation then m:SetAnimation(animId or ANIM_READY) end
+    end
+
+    mdl._fgIdleAnim = animId or ANIM_READY
+    mdl._fgApplyPose = ApplyPose
+    if mdl.SetScript then
+        pcall(mdl.SetScript, mdl, "OnModelLoaded", function(selfM)
+            if selfM._fgApplyPose then selfM._fgApplyPose(selfM) end
+            if fb then fb:Hide() end
+        end)
+        pcall(mdl.SetScript, mdl, "OnAnimFinished", function(selfM)
+            if selfM.SetAnimation then
+                selfM:SetAnimation(selfM._fgIdleAnim or ANIM_READY)
+            end
+        end)
+    end
+
+    -- Use native 3D SetUnit for YOU ("player") and any visible party/raid member; verified Classic hero model for Sim Bots / far players!
+    local usedUnit = false
+    if FG:IsMe(fullName) and mdl.SetUnit then
+        local ok = pcall(mdl.SetUnit, mdl, "player")
+        usedUnit = ok and true or false
+    elseif not FG.simMode and mdl.SetUnit then
+        local unit = FG:FindGroupUnitByName(fullName)
+        if unit and (not UnitIsVisible or UnitIsVisible(unit)) then
+            local ok = pcall(mdl.SetUnit, mdl, unit)
+            usedUnit = ok and true or false
+        end
+    end
+    if not usedUnit and mdl.SetDisplayInfo then
+        mdl:SetDisplayInfo(fallbackMeta.displayId)
+    end
+    ApplyPose(mdl)
+    if fb then
+        fb:SetTexture(fallbackMeta.icon)
+        fb:Hide()
+    end
+    return true
+end
+
+function UI:RefreshLobbyTug(st)
+    local T = FG.Theme
+    local G = FG.Games
+    if not self.lobbyTug then return end
+
+    local t1, t2 = G:GetTugTeams(true)
+    local all1, all2 = G:GetTugTeams(false)
+    local r1, r2 = #t1, #t2
+    local even = (r1 >= 1 and r1 == r2)
+
+    if self.lobbyTugTitle1 then
+        self.lobbyTugTitle1:SetText(string.format("%sTEAM CRIMSON (%d)|r", T:Hex("crimson"), r1))
+    end
+    if self.lobbyTugTitle2 then
+        self.lobbyTugTitle2:SetText(string.format("%s(%d) TEAM AZURE|r", T:Hex("azure"), r2))
+    end
+    if self.lobbyTugVsChip then
+        self.lobbyTugVsChip:SetTone(even and "emerald" or "crimson")
+        self.lobbyTugVsChip:SetText(even and (r1 .. "v" .. r2 .. " EVEN") or (r1 .. "v" .. r2 .. " UNEVEN"))
+    end
+    if self.lobbyTugBalBar then
+        if even then
+            self.lobbyTugBalBar._border:SetColor(T.C.emerald)
+            self.lobbyTugBalBar.text:SetText(T:Hex("emerald") .. "TEAMS EVEN (" .. r1 .. " vs " .. r2 .. ")!|r " .. T:Hex("text2") .. "Lock Bet to start — alternate A & D when it hits GO!|r")
+        else
+            self.lobbyTugBalBar._border:SetColor(T.C.crimson)
+            self.lobbyTugBalBar.text:SetText(T:Hex("crimson") .. "UNEVEN TEAMS (" .. r1 .. " vs " .. r2 .. ")!|r " .. T:Hex("amber") .. "Click a team below to switch, join, or Sit Out!|r")
+        end
+    end
+    if self.tugRakeSeg then
+        self.tugRakeSeg:SetShown(G:IsHost())
+        self.tugRakeSeg:SetSelected(st.pvpRakePct or 0)
+    end
+
+    -- Build cache key so 3D player models only reload when team lineups actually change!
+    local keyParts = {}
+    for side = 1, 2 do
+        local list = (side == 1) and all1 or all2
+        for k = 1, 4 do
+            table.insert(keyParts, (list[k] and list[k].name or "-") .. ":" .. side)
+        end
+    end
+    local lineKey = table.concat(keyParts, "|")
+    if self._lobbyTugKey ~= lineKey then
+        self._lobbyTugKey = lineKey
+        for side = 1, 2 do
+            local list = (side == 1) and all1 or all2
+            local facing = (side == 1) and 0.95 or -0.95
+            for k = 1, 4 do
+                local m = self.lobbyTugModels[side][k]
+                local pl = list[k]
+                if pl then
+                    m:Show()
+                    self:ApplyTugPlayerModel(m, pl.name, facing, ANIM_READY)
+                else
+                    m:Hide()
+                    if m._fb then m._fb:Hide() end
+                end
+            end
+        end
+    end
+end
+
+function UI:UpdateTugKeyVisuals(nextKey, active)
+    local T = FG.Theme
+    if not self.tugKeyA or not self.tugKeyD then return end
+    local function PaintKey(btn, isLit)
+        if not active then
+            btn:SetAlpha(0.45)
+            btn._border:SetColor(T.C.line2)
+            btn._fill:SetVertexColor(0.07, 0.08, 0.11, 0.90)
+            btn._glow:Hide()
+            btn.lbl:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+        elseif isLit then
+            btn:SetAlpha(1.0)
+            btn._border:SetColor(T.C.emerald)
+            btn._fill:SetVertexColor(0.06, 0.20, 0.14, 0.98)
+            btn._glow:SetColor(T.C.emerald, 0.50)
+            btn._glow:Show(true)
+            btn.lbl:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+        else
+            btn:SetAlpha(0.75)
+            btn._border:SetColor(T.C.line2)
+            btn._fill:SetVertexColor(0.08, 0.10, 0.14, 0.95)
+            btn._glow:Hide()
+            btn.lbl:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
+        end
+    end
+    local litA = active and (nextKey == nil or nextKey == "A")
+    local litD = active and (nextKey == nil or nextKey == "D")
+    PaintKey(self.tugKeyA, litA)
+    PaintKey(self.tugKeyD, litD)
+end
+
+function UI:LayoutTugModelsAndRope(t1, t2, ropePos, winSide, shakeX)
+    if not self.tugArena or not self.tugRope or not self.tugFlag then return end
+    local pos = math.max(-100, math.min(100, tonumber(ropePos) or 0))
+    -- Slide center knot from -140px (Team Crimson pit win) to +140px (Team Azure pit win)!
+    local shiftX = math.floor((pos / 100) * 140) + (shakeX or 0)
+
+    self.tugRope:ClearAllPoints()
+    self.tugRope:SetPoint("CENTER", self.tugArena, "CENTER", shiftX, -12)
+    self.tugFlag:ClearAllPoints()
+    self.tugFlag:SetPoint("CENTER", self.tugRope, "CENTER", 0, 0)
+
+    for side = 1, 2 do
+        local list = (side == 1) and t1 or t2
+        for k = 1, 4 do
+            local m = self.tugModels[side][k]
+            local pl = list[k]
+            if pl then
+                local baseOff = (side == 1) and (-64 - (k - 1) * 52) or (64 + (k - 1) * 52)
+                local mx = math.max(-276, math.min(276, baseOff + shiftX))
+                m:ClearAllPoints()
+                m:SetPoint("CENTER", self.tugArena, "CENTER", mx, -6)
+                m:Show()
+            else
+                m:Hide()
+                if m._fb then m._fb:Hide() end
+            end
+        end
+    end
+end
+
+function UI:OnTugStarted(tug)
+    self._loadedTugSession = nil
+    self._tugLocalShake = 0
+    self._tugMeterDismissed = false
+    self._tugMeterOffset = 0
+    self:Refresh()
+end
+
+function UI:OnTugTick(tug)
+    local G = FG.Games
+    if not G or not G.state or G.state.game ~= FG.GAMES.TUG then return end
+    if self.frame and self.frame:IsShown() then
+        self:RefreshStageTug(G.state)
+        self:RefreshTugMeter(G.state)
+        self:RefreshActionBar(G.state)
+        if self:IsRosterDrawerOpen() then
+            self:RefreshSessionRoster(G.state)
+        end
+    end
+end
+
+function UI:OnTugLocalPull(key, mySide, nextKey, totalPulls)
+    local G = FG.Games
+    if not self.stageTug or not self.stageTug:IsShown() then return end
+    self:UpdateTugKeyVisuals(nextKey, true)
+    local rate = G and G:GetMyTugPullRate() or 0
+    if self.tugDeckSub then
+        self.tugDeckSub:SetText(string.format("%sYOUR PULLS: %d|r %s(%.1f/sec)|r · Keep alternating A & D!",
+            FG.Theme:Hex("gold"), totalPulls or 0, FG.Theme:Hex("emerald"), rate))
+    end
+    -- Crisp micro-yank animation on your team's front 3D character!
+    local sideIdx = (mySide == 2) and 2 or 1
+    local frontMdl = self.tugModels and self.tugModels[sideIdx] and self.tugModels[sideIdx][1]
+    if frontMdl and frontMdl:IsShown() and frontMdl.SetAnimation then
+        frontMdl:SetAnimation(16) -- Melee pull burst!
+    end
+    local tg = G and G.state and G.state.tug
+    if tg then
+        local t1, t2 = G:GetTugTeams(false)
+        self:LayoutTugModelsAndRope(t1, t2, tg.ropePos or 0, 0, (sideIdx == 1) and -4 or 4)
+    end
+end
+
+function UI:RefreshStageTug(st)
+    local T = FG.Theme
+    local G = FG.Games
+    if not self.stageTug then return end
+
+    local tg = st.tug or { phase = "COUNTDOWN", countdown = 3, ropePos = 0, p1 = 0, p2 = 0, elapsed = 0, maxTime = 20, winnerSide = 0 }
+    local t1, t2 = G:GetTugTeams(false)
+    local me = G:GetMyPlayerEntry()
+    local isPulling = (st.phase == FG.PHASE.PLAYING and tg.phase == "PULLING")
+    local isCountdown = (st.phase == FG.PHASE.PLAYING and tg.phase == "COUNTDOWN")
+    local isDone = (st.phase == FG.PHASE.PAYOUT or tg.phase == "DONE")
+
+    -- Load 3D player models once per round session!
+    if self._loadedTugSession ~= st.sessionId then
+        self._loadedTugSession = st.sessionId
+        for side = 1, 2 do
+            local list = (side == 1) and t1 or t2
+            local facing = (side == 1) and 0.95 or -0.95
+            for k = 1, 4 do
+                local m = self.tugModels[side][k]
+                local pl = list[k]
+                if pl then
+                    m:Show()
+                    self:ApplyTugPlayerModel(m, pl.name, facing, ANIM_READY)
+                else
+                    m:Hide()
+                    if m._fb then m._fb:Hide() end
+                end
+            end
+        end
+    end
+
+    -- Trigger victory CHEER & losing WOUND poses on round finish!
+    if isDone and (tg.winnerSide == 1 or tg.winnerSide == 2) and self._tugDonePoseSession ~= st.sessionId then
+        self._tugDonePoseSession = st.sessionId
+        for side = 1, 2 do
+            local won = (side == tg.winnerSide)
+            for k = 1, 4 do
+                local m = self.tugModels[side][k]
+                if m and m:IsShown() and m.SetAnimation then
+                    m._fgIdleAnim = won and 68 or 1
+                    m:SetAnimation(won and 68 or 1)
+                end
+            end
+        end
+    end
+
+    self:LayoutTugModelsAndRope(t1, t2, tg.ropePos or 0, tg.winnerSide or 0, 0)
+
+    if self.tugScore1 then
+        self.tugScore1:SetText(string.format("%sTEAM CRIMSON · %d|r", T:Hex("crimson"), tg.p1 or 0))
+    end
+    if self.tugScore2 then
+        self.tugScore2:SetText(string.format("%s%d · TEAM AZURE|r", T:Hex("azure"), tg.p2 or 0))
+    end
+    if self.tugTimerChip then
+        if isCountdown then
+            self.tugTimerChip:SetTone("gold")
+            self.tugTimerChip:SetText("READY...")
+        elseif isPulling then
+            local rem = math.max(0, (tg.maxTime or 20) - (tg.elapsed or 0))
+            self.tugTimerChip:SetTone(rem <= 5 and "crimson" or "emerald")
+            self.tugTimerChip:SetText(string.format("%.1fs", rem))
+        else
+            self.tugTimerChip:SetTone("gold")
+            self.tugTimerChip:SetText(tg.winnerSide == 1 and "CRIMSON WINS!" or (tg.winnerSide == 2 and "AZURE WINS!" or "TIE!"))
+        end
+    end
+
+    if self.tugCountdownBox then
+        self.tugCountdownBox:SetShown(isCountdown)
+        if isCountdown then
+            local cd = math.max(1, tg.countdown or 3)
+            self.tugCountdownBox.text:SetText("GET READY...  " .. cd)
+            self.tugCountdownBox.text:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+            self.tugCountdownBox._glow:Show(true)
+        else
+            self.tugCountdownBox._glow:Hide()
+        end
+    end
+
+    -- Enable keyboard A/D capture ONLY while YOU are actively pulling!
+    local kbOn = (isPulling and me ~= nil and self.frame and self.frame:IsShown()) and true or false
+    self:SetTugKeyboardActive(kbOn)
+
+    if self.tugKeyA and self.tugKeyD then
+        self.tugKeyA:SetShown(not isDone)
+        self.tugKeyD:SetShown(not isDone)
+        self:UpdateTugKeyVisuals(G._tugNextKey, isPulling and me ~= nil)
+    end
+
+    if self.tugDeckTitle and self.tugDeckSub then
+        if isCountdown then
+            self.tugDeckTitle:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+            self.tugDeckTitle:SetText("HANDS ON  A  AND  D  —  GET READY!")
+            self.tugDeckSub:SetText("Wait for GO, then alternate A & D as fast as you can!")
+        elseif isPulling then
+            self.tugDeckTitle:SetTextColor(T.C.emeraldText[1], T.C.emeraldText[2], T.C.emeraldText[3], 1)
+            self.tugDeckTitle:SetText(me and "PULL!!  ALTERNATE  A  AND  D  FAST!!" or "WATCHING TUG OF WAR LIVE!")
+            local rate = G:GetMyTugPullRate()
+            if me then
+                self.tugDeckSub:SetText(string.format("%sYOUR PULLS: %d|r %s(%.1f/sec)|r · Press A & D or click the keys!",
+                    T:Hex("gold"), G._tugMyPulls or 0, T:Hex("emerald"), rate))
+            else
+                self.tugDeckSub:SetText("Team Crimson vs Team Azure — first to drag across the pit line wins!")
+            end
+        else
+            local wCol = (tg.winnerSide == 1) and T.C.crimsonText or ((tg.winnerSide == 2) and T.C.azureText or T.C.goldText)
+            self.tugDeckTitle:SetTextColor(wCol[1], wCol[2], wCol[3], 1)
+            local wLbl = (tg.winnerSide == 1) and "TEAM CRIMSON WINS THE TUG OF WAR!" or ((tg.winnerSide == 2) and "TEAM AZURE WINS THE TUG OF WAR!" or "DEAD-HEAT STALEMATE — ALL BETS PUSHED!")
+            self.tugDeckTitle:SetText(wLbl)
+            local mvpStr = (tg.mvpName and tg.mvpName ~= "" and (tg.mvpPulls or 0) > 0)
+                and string.format("MVP Puller: %s (%d pulls) · Crimson %d vs Azure %d", FG:ShortName(tg.mvpName), tg.mvpPulls, tg.p1 or 0, tg.p2 or 0)
+                or string.format("Final Pulls: Crimson %d vs Azure %d", tg.p1 or 0, tg.p2 or 0)
+            self.tugDeckSub:SetText(mvpStr)
+        end
+    end
+end
+
+---------------------------------------------------------------------
+-- Details!-Style Floating Tug of War Damage Meter (GambleMateTugMeter)
+-- Auto-pops on the LEFT of the main frame during PLAYING & PAYOUT!
+---------------------------------------------------------------------
+local TUG_METER_ROWS = 12
+
+function UI:BuildTugMeter(parent)
+    local T = FG.Theme
+    self._tugMeterMode = "PPS" -- "PPS" (Pulls/sec) | "PPM" (Pulls/min)
+    self._tugMeterOffset = 0
+    self._tugMeterDismissed = false
+
+    local m = CreateFrame("Frame", "GambleMateTugMeter", parent)
+    m:SetSize(268, 356)
+    m:SetPoint("TOPRIGHT", parent, "TOPLEFT", -8, 0)
+    m:SetFrameStrata("HIGH")
+    m:SetFrameLevel(34)
+    m:SetMovable(true)
+    m:EnableMouse(true)
+    m:EnableMouseWheel(true)
+    m:SetClampedToScreen(true)
+    T:Shadow(m, 6)
+    local bg = T:Fill(m, T.C.bg0, "BACKGROUND", -6, 1)
+    T:Gradient(bg, "VERTICAL", T.C.bg0, T.C.bg1)
+    T:Border(m, T.C.line2, 1, 1)
+    T:Shine(m)
+
+    m:SetScript("OnMouseWheel", function(_, delta)
+        self._tugMeterOffset = math.max(0, (self._tugMeterOffset or 0) - delta * 2)
+        if FG.Games and FG.Games.state then self:RefreshTugMeter(FG.Games.state) end
+    end)
+
+    -- Draggable Details!-Style Header Bar (h = 28)
+    local hdr = CreateFrame("Frame", nil, m)
+    hdr:SetHeight(28)
+    hdr:SetPoint("TOPLEFT", m, "TOPLEFT", 1, -1)
+    hdr:SetPoint("TOPRIGHT", m, "TOPRIGHT", -1, -1)
+    hdr:EnableMouse(true)
+    hdr:RegisterForDrag("LeftButton")
+    hdr:SetScript("OnDragStart", function() m:StartMoving() end)
+    hdr:SetScript("OnDragStop", function() m:StopMovingOrSizing() end)
+    T:Fill(hdr, T.C.bg2, "BACKGROUND", -5, 0)
+    local hLine = T:Line(hdr, true, nil, T.C.line1)
+    hLine:SetPoint("BOTTOMLEFT", hdr, "BOTTOMLEFT", 0, 0)
+    hLine:SetPoint("BOTTOMRIGHT", hdr, "BOTTOMRIGHT", 0, 0)
+
+    local ic = hdr:CreateTexture(nil, "ARTWORK")
+    ic:SetSize(16, 16)
+    ic:SetPoint("LEFT", hdr, "LEFT", 8, 0)
+    ic:SetTexture("Interface\\Icons\\INV_Misc_Rope_01")
+    ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+
+    local ttl = hdr:CreateFontString(nil, "OVERLAY")
+    ttl:SetFontObject(T.F.h2)
+    ttl:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+    ttl:SetPoint("LEFT", ic, "RIGHT", 6, 0)
+    ttl:SetText("TUG METER")
+
+    local closeBtn = T:CloseButton(hdr, function()
+        self._tugMeterDismissed = true
+        m:Hide()
+    end)
+    closeBtn:SetPoint("RIGHT", hdr, "RIGHT", -4, 0)
+
+    local modeBtn = T:Button(hdr, "secondary", "S", "PPS", { width = 44, height = 18 })
+    modeBtn:SetPoint("RIGHT", closeBtn, "LEFT", -4, 0)
+    modeBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        self._tugMeterMode = (self._tugMeterMode == "PPS") and "PPM" or "PPS"
+        if FG.Games and FG.Games.state then self:RefreshTugMeter(FG.Games.state) end
+    end)
+    modeBtn:SetTooltip("Toggle Meter Rate", "Click to switch between Pulls Per Second (PPS) and Pulls Per Minute (PPM).")
+    m.modeBtn = modeBtn
+
+    -- Team Total Sub-Header (h = 22)
+    local sub = CreateFrame("Frame", nil, m)
+    sub:SetHeight(22)
+    sub:SetPoint("TOPLEFT", hdr, "BOTTOMLEFT", 0, 0)
+    sub:SetPoint("TOPRIGHT", hdr, "BOTTOMRIGHT", 0, 0)
+    T:Fill(sub, { 0.03, 0.04, 0.06, 0.92 }, "BACKGROUND", -5, 0)
+    local sLine = T:Line(sub, true, nil, T.C.line1)
+    sLine:SetPoint("BOTTOMLEFT", sub, "BOTTOMLEFT", 0, 0)
+    sLine:SetPoint("BOTTOMRIGHT", sub, "BOTTOMRIGHT", 0, 0)
+
+    local t1Txt = sub:CreateFontString(nil, "OVERLAY")
+    t1Txt:SetFontObject(T.F.small)
+    t1Txt:SetPoint("LEFT", sub, "LEFT", 8, 0)
+    t1Txt:SetJustifyH("LEFT")
+    m.team1Txt = t1Txt
+
+    local t2Txt = sub:CreateFontString(nil, "OVERLAY")
+    t2Txt:SetFontObject(T.F.small)
+    t2Txt:SetPoint("RIGHT", sub, "RIGHT", -8, 0)
+    t2Txt:SetJustifyH("RIGHT")
+    m.team2Txt = t2Txt
+
+    -- 12 Live Ranked Horizontal Parse Bars (252 x 21 each, gap 2 = 274px)
+    m.bars = {}
+    for i = 1, TUG_METER_ROWS do
+        local row = CreateFrame("Frame", nil, m)
+        row:SetSize(252, 21)
+        row:SetPoint("TOPLEFT", m, "TOPLEFT", 8, -56 - (i - 1) * 23)
+        row:EnableMouse(true)
+
+        -- Dark Track Background
+        T:Fill(row, { 0.04, 0.05, 0.08, 0.88 }, "BACKGROUND", -5, 0)
+
+        -- Class-Colored Details! Status Bar Fill
+        local fill = row:CreateTexture(nil, "BACKGROUND", nil, -3)
+        fill:SetTexture("Interface\\Buttons\\WHITE8X8")
+        fill:SetPoint("TOPLEFT", row, "TOPLEFT", 3, -1)
+        fill:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 3, 1)
+        fill:SetWidth(20)
+        row.fill = fill
+
+        -- Subtle top specular highlight on the bar
+        local sheen = row:CreateTexture(nil, "BACKGROUND", nil, -2)
+        sheen:SetTexture("Interface\\Buttons\\WHITE8X8")
+        sheen:SetPoint("TOPLEFT", fill, "TOPLEFT", 0, 0)
+        sheen:SetPoint("TOPRIGHT", fill, "TOPRIGHT", 0, 0)
+        sheen:SetHeight(8)
+        sheen:SetVertexColor(1, 1, 1, 0.14)
+
+        -- Left 3px Team Color Pip (Crimson vs Azure)
+        local pip = row:CreateTexture(nil, "ARTWORK", nil, 0)
+        pip:SetTexture("Interface\\Buttons\\WHITE8X8")
+        pip:SetPoint("TOPLEFT", row, "TOPLEFT", 0, 0)
+        pip:SetPoint("BOTTOMLEFT", row, "BOTTOMLEFT", 0, 0)
+        pip:SetWidth(3)
+        row.pip = pip
+
+        local leftTxt = row:CreateFontString(nil, "OVERLAY")
+        leftTxt:SetFontObject(T.F.small)
+        leftTxt:SetShadowColor(0, 0, 0, 1)
+        leftTxt:SetShadowOffset(1, -1)
+        leftTxt:SetPoint("LEFT", row, "LEFT", 8, 0)
+        leftTxt:SetWidth(124)
+        leftTxt:SetJustifyH("LEFT")
+        leftTxt:SetWordWrap(false)
+        row.leftTxt = leftTxt
+
+        local rightTxt = row:CreateFontString(nil, "OVERLAY")
+        rightTxt:SetFontObject(T.F.small)
+        rightTxt:SetShadowColor(0, 0, 0, 1)
+        rightTxt:SetShadowOffset(1, -1)
+        rightTxt:SetPoint("RIGHT", row, "RIGHT", -6, 0)
+        rightTxt:SetWidth(116)
+        rightTxt:SetJustifyH("RIGHT")
+        rightTxt:SetWordWrap(false)
+        row.rightTxt = rightTxt
+
+        row:SetScript("OnEnter", function(selfR)
+            if selfR._ttTitle then
+                GameTooltip:SetOwner(selfR, "ANCHOR_LEFT")
+                GameTooltip:ClearLines()
+                GameTooltip:AddLine(selfR._ttTitle, 1, 0.92, 0.72)
+                if selfR._ttBody then GameTooltip:AddLine(selfR._ttBody, 0.85, 0.90, 0.95, true) end
+                GameTooltip:Show()
+            end
+        end)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row:Hide()
+        m.bars[i] = row
+    end
+
+    -- Footer Status Strip (h = 22)
+    local foot = CreateFrame("Frame", nil, m)
+    foot:SetHeight(22)
+    foot:SetPoint("BOTTOMLEFT", m, "BOTTOMLEFT", 1, 1)
+    foot:SetPoint("BOTTOMRIGHT", m, "BOTTOMRIGHT", -1, 1)
+    T:Fill(foot, { 0.03, 0.04, 0.06, 0.92 }, "BACKGROUND", -5, 0)
+    local fLine = T:Line(foot, true, nil, T.C.line1)
+    fLine:SetPoint("TOPLEFT", foot, "TOPLEFT", 0, 0)
+    fLine:SetPoint("TOPRIGHT", foot, "TOPRIGHT", 0, 0)
+
+    local fLeft = foot:CreateFontString(nil, "OVERLAY")
+    fLeft:SetFontObject(T.F.small)
+    fLeft:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
+    fLeft:SetPoint("LEFT", foot, "LEFT", 8, 0)
+    m.footLeft = fLeft
+
+    local fRight = foot:CreateFontString(nil, "OVERLAY")
+    fRight:SetFontObject(T.F.small)
+    fRight:SetTextColor(T.C.goldText[1], T.C.goldText[2], T.C.goldText[3], 1)
+    fRight:SetPoint("RIGHT", foot, "RIGHT", -8, 0)
+    m.footRight = fRight
+
+    m:Hide()
+    self.tugMeter = m
+end
+
+function UI:RefreshTugMeter(st)
+    local T = FG.Theme
+    local m = self.tugMeter
+    if not m or not m:IsShown() or not st or st.game ~= FG.GAMES.TUG then return end
+
+    local tg = st.tug or {}
+    local isPpm = (self._tugMeterMode == "PPM")
+    m.modeBtn:SetLabel(isPpm and "PPM" or "PPS")
+
+    local entries = {}
+    local totalPulls = 0
+    local sumP1, sumP2 = 0, 0
+    local sumR1, sumR2 = 0, 0
+
+    for i = 1, #(st.players or {}) do
+        local p = st.players[i]
+        local pulls = p.tugPulls or p.roll or 0
+        local pps = p.tugPps or p.mult or 0
+        local side = (p.side == 2) and 2 or 1
+        totalPulls = totalPulls + pulls
+        if side == 2 then
+            sumP2 = sumP2 + pulls; sumR2 = sumR2 + pps
+        else
+            sumP1 = sumP1 + pulls; sumR1 = sumR1 + pps
+        end
+        table.insert(entries, {
+            name = p.name,
+            pulls = pulls,
+            pps = pps,
+            ppm = pps * 60,
+            side = side,
+            isMe = FG:IsMe(p.name),
+        })
+    end
+
+    table.sort(entries, function(a, b)
+        if a.pps ~= b.pps then return a.pps > b.pps end
+        if a.pulls ~= b.pulls then return a.pulls > b.pulls end
+        if a.isMe ~= b.isMe then return a.isMe end
+        return a.name < b.name
+    end)
+
+    local t1Rate = isPpm and string.format("%d/m", math.floor(sumR1 * 60 + 0.5)) or string.format("%.1f/s", sumR1)
+    local t2Rate = isPpm and string.format("%d/m", math.floor(sumR2 * 60 + 0.5)) or string.format("%.1f/s", sumR2)
+    m.team1Txt:SetText(string.format("%sCRIMSON|r %d (%s)", T:Hex("crimson"), sumP1, t1Rate))
+    m.team2Txt:SetText(string.format("(%s) %d %sAZURE|r", t2Rate, sumP2, T:Hex("azure")))
+
+    local topPps = (entries[1] and entries[1].pps > 0) and entries[1].pps or 1
+    local topPulls = (entries[1] and entries[1].pulls > 0) and entries[1].pulls or 1
+    local maxOff = math.max(0, #entries - TUG_METER_ROWS)
+    self._tugMeterOffset = math.max(0, math.min(maxOff, self._tugMeterOffset or 0))
+
+    for i = 1, TUG_METER_ROWS do
+        local row = m.bars[i]
+        local rank = self._tugMeterOffset + i
+        local e = entries[rank]
+        if e then
+            local cr, cg, cb = FG:GetClassColorRGB(e.name)
+            local frac = (e.pps > 0) and (e.pps / topPps) or ((e.pulls > 0) and (e.pulls / topPulls) or 0.04)
+            local barW = math.max(8, math.floor(248 * math.min(1, frac)))
+            row.fill:SetWidth(barW)
+            row.fill:SetVertexColor(cr * 0.78, cg * 0.78, cb * 0.78, e.isMe and 0.92 or 0.72)
+
+            local tCol = (e.side == 2) and T.C.azure or T.C.crimson
+            row.pip:SetVertexColor(tCol[1], tCol[2], tCol[3], 1)
+
+            local dispName = e.isMe and (T:Hex("gold") .. "YOU|r") or FG:ShortName(e.name)
+            row.leftTxt:SetText(string.format("%d. %s", rank, dispName))
+
+            local pct = (totalPulls > 0) and math.floor((e.pulls / totalPulls) * 100 + 0.5) or 0
+            local rateStr = isPpm and string.format("%d/m", math.floor(e.ppm + 0.5)) or string.format("%.1f/s", e.pps)
+            row.rightTxt:SetText(string.format("%d (%s · %d%%)", e.pulls, rateStr, pct))
+
+            row._ttTitle = string.format("#%d %s · %s", rank, FG:ShortName(e.name), e.side == 2 and "Team Azure" or "Team Crimson")
+            row._ttBody = string.format("Total Pulls: %d (%d%% of raid)\nRate: %.1f pulls/sec (%d pulls/min)",
+                e.pulls, pct, e.pps, math.floor(e.ppm + 0.5))
+            row:Show()
+        else
+            row:Hide()
+        end
+    end
+
+    local isDone = (st.phase == FG.PHASE.PAYOUT or tg.phase == "DONE")
+    local scrollNote = (#entries > TUG_METER_ROWS) and " · Scroll" or ""
+    m.footLeft:SetText("Total: " .. totalPulls .. " pulls" .. scrollNote)
+    m.footRight:SetText(isDone and "FINAL PARSE" or string.format("LIVE · %.1fs", tg.elapsed or 0))
 end

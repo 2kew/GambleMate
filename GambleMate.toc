@@ -1,8 +1,8 @@
 ## Interface: 16001, 11509, 11508, 11507
 ## Title: |cFFFFD100Gamble Mate|r
-## Notes: Synchronized party & raid gambling (Blackjack, Texas Hold'em Poker, High Roll, Deathroll, Slots, 3D Battle Arena, 3D Mount Derby) with Table Bank escrow, native /roll sync, private Poker hands, and Ledger.
+## Notes: Synchronized party & raid gambling (3D Raid Tug of War, 3D Battle Arena, 3D Mount Derby, High Roll, Deathroll, 5-Man Texas Hold'em) with Table Bank escrow, 3D dice, Guild Ledger & P/L Graph.
 ## Author: Gamble Mate
-## Version: 2.2.1
+## Version: 2.3.0
 ## SavedVariables: GambleMateDB
 ## X-Curse-Project-ID: 1856687
 

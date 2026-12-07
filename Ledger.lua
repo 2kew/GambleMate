@@ -11,6 +11,30 @@ local MAX_RECORDED_SESSIONS = 500
 function Ledger:Init()
     if not FG.db then FG:InitDB() end
     FG:GetCharDB()
+    self._lastGuildBroadcast = 0
+    self._simGuildCache = nil
+
+    if FG.Comm then
+        FG.Comm:RegisterHandler("GUILD_REQ", function(sender)
+            if FG:IsMe(sender) then return end
+            -- Small random jitter (0.3s - 1.6s) so large guilds never spike addon traffic simultaneously
+            FG:After(0.3 + math.random() * 1.3, function()
+                self:BroadcastMyGuildStats(false)
+            end)
+        end)
+
+        FG.Comm:RegisterHandler("GUILD_STAT", function(sender, payload)
+            self:OnReceiveGuildStat(sender, payload)
+        end)
+    end
+
+    -- Auto-sync once shortly after login if in a guild
+    FG:After(4.0, function()
+        if not FG.simMode and IsInGuild and IsInGuild() then
+            self:RequestGuildSync(true)
+            self:BroadcastMyGuildStats(true)
+        end
+    end)
 end
 
 function Ledger:GetDB()
@@ -58,7 +82,7 @@ end
 
 function Ledger:AdjustBank(fullName, deltaCopper, entryType, roundId, note)
     local norm = FG:NormalizeName(fullName)
-    if not norm or FG:IsMe(norm) then return 0 end
+    if not norm or (FG:IsMe(norm) and not (FG.simMode and FG.simAsPlayer)) then return 0 end
     deltaCopper = math.floor(tonumber(deltaCopper) or 0)
     if deltaCopper == 0 then return self:GetBankBalance(norm) end
 
@@ -78,9 +102,10 @@ end
 
 function Ledger:GetTotalBankLiability()
     local db = self:GetDB()
+    local allowMe = (FG.simMode and FG.simAsPlayer)
     local total = 0
     for name, bal in pairs(db.bank or {}) do
-        if not FG:IsMe(name) and (bal or 0) > 0 then
+        if (allowMe or not FG:IsMe(name)) and (bal or 0) > 0 then
             total = total + bal
         end
     end
@@ -89,9 +114,10 @@ end
 
 function Ledger:GetSortedBankAccounts()
     local db = self:GetDB()
+    local allowMe = (FG.simMode and FG.simAsPlayer)
     local list = {}
     for name, bal in pairs(db.bank or {}) do
-        if not FG:IsMe(name) and (bal or 0) ~= 0 then
+        if (allowMe or not FG:IsMe(name)) and (bal or 0) ~= 0 then
             table.insert(list, { name = name, balance = bal })
         end
     end
@@ -163,6 +189,7 @@ function Ledger:AdjustOwed(fullName, deltaCopper, note)
     rec.owedCopper = (rec.owedCopper or 0) + deltaCopper
     self:LogJournal("ADJUST", rec.name, deltaCopper, 0, note or "Tab adjustment")
     FG:FireCallback("LEDGER_UPDATED")
+    self:BroadcastMyGuildStats(true)
 end
 
 function Ledger:ClearOwed(fullName)
@@ -174,6 +201,7 @@ function Ledger:ClearOwed(fullName)
     end
     rec.owedCopper = 0
     FG:FireCallback("LEDGER_UPDATED")
+    self:BroadcastMyGuildStats(true)
 end
 
 function Ledger:GetOwedBalance(fullName)
@@ -399,6 +427,7 @@ function Ledger:RecordSettledSession(state)
     end
 
     FG:FireCallback("LEDGER_UPDATED")
+    self:BroadcastMyGuildStats(true)
 end
 
 function Ledger:GetSortedPlayers()
@@ -454,12 +483,14 @@ function Ledger:ResetAll()
     db.players = keptPlayers
     db.history = {}
     db.games = {
-        BLACKJACK = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
-        POKER     = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
+        TUG       = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
+        BATTLE    = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
+        RACE      = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
         DICE      = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
         DEATHROLL = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
+        POKER     = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
+        BLACKJACK = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
         SLOTS     = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
-        BATTLE    = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 },
     }
     db.summary = {
         totalWonCopper = 0,
@@ -474,4 +505,322 @@ function Ledger:ResetAll()
         FG:Print("Ledger and statistics have been reset.")
     end
     FG:FireCallback("LEDGER_UPDATED")
+    self:BroadcastMyGuildStats(true)
+end
+
+---------------------------------------------------------------------
+-- Profit / Loss Equity Curve & Cross-Guild Ledger Sync
+---------------------------------------------------------------------
+function Ledger:GetLocalProfitCurve(maxPoints)
+    local db = self:GetDB()
+    local hist = (db and db.history) or {}
+    local limit = maxPoints or 24
+    -- History is stored newest-first; walk oldest-to-newest to compute cumulative P/L curve
+    local allPts = { 0 }
+    local cum = 0
+    for i = #hist, 1, -1 do
+        cum = cum + (tonumber(hist[i].netCopper) or 0)
+        table.insert(allPts, cum)
+    end
+    if #allPts <= limit then
+        return allPts
+    end
+    -- Downsample evenly while preserving start (0) and exact latest net value
+    local out = { allPts[1] }
+    local span = #allPts - 1
+    for k = 1, limit - 2 do
+        local idx = math.floor(1 + (k / (limit - 1)) * span + 0.5)
+        table.insert(out, allPts[math.max(1, math.min(#allPts, idx))])
+    end
+    table.insert(out, allPts[#allPts])
+    return out
+end
+
+function Ledger:BuildMyGuildProfile()
+    local db = self:GetDB()
+    local sum = (db and db.summary) or {}
+    local games = (db and db.games) or {}
+    local _, cls = UnitClass and UnitClass("player") or nil
+    local played, wins, losses, ties = 0, 0, 0, 0
+    local byGame = {}
+    for _, gid in ipairs(FG.GAME_ORDER) do
+        local g = games[gid] or { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 }
+        byGame[gid] = {
+            played = g.played or 0,
+            wins = g.wins or 0,
+            losses = g.losses or 0,
+            ties = g.ties or 0,
+            netCopper = g.netCopper or 0,
+        }
+        played = played + (g.played or 0)
+        wins = wins + (g.wins or 0)
+        losses = losses + (g.losses or 0)
+        ties = ties + (g.ties or 0)
+    end
+    local totalWon = sum.totalWonCopper or 0
+    local totalLost = sum.totalLostCopper or 0
+    return {
+        name = FG:GetMyFullName(),
+        class = cls or "WARRIOR",
+        played = played,
+        wins = wins,
+        losses = losses,
+        ties = ties,
+        totalWonCopper = totalWon,
+        totalLostCopper = totalLost,
+        netCopper = totalWon - totalLost,
+        biggestWinCopper = sum.biggestWinCopper or 0,
+        biggestLossCopper = sum.biggestLossCopper or 0,
+        byGame = byGame,
+        curve = self:GetLocalProfitCurve(24),
+        lastSeen = (time and time()) or 0,
+        online = true,
+        isMe = true,
+    }
+end
+
+function Ledger:SerializeGuildProfile(prof)
+    if not prof then return "" end
+    local gParts = {}
+    for _, gid in ipairs(FG.GAME_ORDER) do
+        local g = (prof.byGame and prof.byGame[gid]) or {}
+        if (g.played or 0) > 0 or (g.netCopper or 0) ~= 0 then
+            table.insert(gParts, table.concat({
+                gid,
+                tostring(g.played or 0),
+                tostring(g.wins or 0),
+                tostring(g.losses or 0),
+                tostring(g.ties or 0),
+                tostring(g.netCopper or 0),
+            }, ","))
+        end
+    end
+    local cParts = {}
+    for i = 1, #(prof.curve or {}) do
+        cParts[i] = tostring(math.floor(tonumber(prof.curve[i]) or 0))
+    end
+    return table.concat({
+        FG.VERSION or "2.2",
+        tostring(prof.class or "WARRIOR"),
+        tostring(prof.played or 0),
+        tostring(prof.wins or 0),
+        tostring(prof.losses or 0),
+        tostring(prof.ties or 0),
+        tostring(prof.totalWonCopper or 0),
+        tostring(prof.totalLostCopper or 0),
+        tostring(prof.biggestWinCopper or 0),
+        tostring(prof.biggestLossCopper or 0),
+        table.concat(gParts, "~"),
+        table.concat(cParts, ","),
+    }, "|")
+end
+
+function Ledger:DeserializeGuildProfile(senderName, payload)
+    local parts = FG:Split(tostring(payload or ""), "|")
+    if #parts < 12 then return nil end
+    local norm = FG:NormalizeName(senderName)
+    if not norm then return nil end
+
+    local totalWon = tonumber(parts[7]) or 0
+    local totalLost = tonumber(parts[8]) or 0
+    local byGame = {}
+    if parts[11] and parts[11] ~= "" then
+        local rows = FG:Split(parts[11], "~")
+        for i = 1, #rows do
+            local f = FG:Split(rows[i], ",")
+            if #f >= 6 and f[1] ~= "" then
+                byGame[f[1]] = {
+                    played = tonumber(f[2]) or 0,
+                    wins = tonumber(f[3]) or 0,
+                    losses = tonumber(f[4]) or 0,
+                    ties = tonumber(f[5]) or 0,
+                    netCopper = tonumber(f[6]) or 0,
+                }
+            end
+        end
+    end
+    local curve = {}
+    if parts[12] and parts[12] ~= "" then
+        local pts = FG:Split(parts[12], ",")
+        for i = 1, math.min(28, #pts) do
+            table.insert(curve, tonumber(pts[i]) or 0)
+        end
+    end
+    if #curve == 0 then curve = { 0, totalWon - totalLost } end
+
+    return {
+        name = norm,
+        version = parts[1] or "?",
+        class = parts[2] or "WARRIOR",
+        played = tonumber(parts[3]) or 0,
+        wins = tonumber(parts[4]) or 0,
+        losses = tonumber(parts[5]) or 0,
+        ties = tonumber(parts[6]) or 0,
+        totalWonCopper = totalWon,
+        totalLostCopper = totalLost,
+        netCopper = totalWon - totalLost,
+        biggestWinCopper = tonumber(parts[9]) or 0,
+        biggestLossCopper = tonumber(parts[10]) or 0,
+        byGame = byGame,
+        curve = curve,
+        lastSeen = (time and time()) or 0,
+        online = true,
+    }
+end
+
+function Ledger:GetGuildRosterStore()
+    if not FG.db then FG:InitDB() end
+    local guildKey = (GetGuildInfo and GetGuildInfo("player")) or "DEFAULT"
+    FG.db.guildRosters = FG.db.guildRosters or {}
+    FG.db.guildRosters[guildKey] = FG.db.guildRosters[guildKey] or {}
+    return FG.db.guildRosters[guildKey]
+end
+
+function Ledger:OnReceiveGuildStat(sender, payload)
+    if FG.simMode then return end
+    local norm = FG:NormalizeName(sender)
+    if not norm or FG:IsMe(norm) then return end
+    local prof = self:DeserializeGuildProfile(norm, payload)
+    if not prof then return end
+    local store = self:GetGuildRosterStore()
+    store[norm] = prof
+    FG:FireCallback("GUILD_LEDGER_UPDATED")
+end
+
+function Ledger:BroadcastMyGuildStats(force)
+    if FG.simMode then return false end
+    if not (IsInGuild and IsInGuild()) or not FG.Comm then return false end
+    local now = GetTime and GetTime() or 0
+    if not force and (now - (self._lastGuildBroadcast or 0)) < 15 then
+        return false
+    end
+    self._lastGuildBroadcast = now
+    local prof = self:BuildMyGuildProfile()
+    return FG.Comm:SendGuild("GUILD_STAT", self:SerializeGuildProfile(prof))
+end
+
+function Ledger:RequestGuildSync(silent)
+    if FG.simMode then
+        self._simGuildCache = nil
+        if not silent then
+            FG:Print(FG.COLORS.PURPLE .. "[SIM GUILD]|r Synced simulated guild leaderboard & profit curves!")
+        end
+        FG:FireCallback("GUILD_LEDGER_UPDATED")
+        return true
+    end
+    if not (IsInGuild and IsInGuild()) then
+        if not silent then FG:PrintError("You are not currently in a Guild.") end
+        return false
+    end
+    if C_GuildInfo and C_GuildInfo.GuildRoster then pcall(C_GuildInfo.GuildRoster)
+    elseif GuildRoster then pcall(GuildRoster) end
+    FG.Comm:SendGuild("GUILD_REQ", FG.VERSION or "2.2")
+    self:BroadcastMyGuildStats(true)
+    if not silent then
+        FG:Print("Synced Gamble Mate Ledger with online guildmates...")
+    end
+    return true
+end
+
+function Ledger:GetSimGuildProfiles()
+    if self._simGuildCache and #self._simGuildCache > 0 then
+        return self._simGuildCache
+    end
+    local out = {}
+    local bots = FG.SIM_BOTS or {}
+    for i = 1, math.min(14, #bots) do
+        local b = bots[i]
+        -- Deterministic realistic guildmate career profile + 18-point P/L equity curve!
+        local seed = 0
+        for c = 1, #b.fullName do seed = (seed * 33 + string.byte(b.fullName, c)) % 99991 end
+        local bias = ((seed % 11) - 5) * 18000 -- Ranges from lucky winners to unlucky whales
+        local curve = { 0 }
+        local cum, won, lost, bestW, worstL, wins, losses, ties = 0, 0, 0, 0, 0, 0, 0, 0
+        local byGame = {}
+        for _, gid in ipairs(FG.GAME_ORDER) do
+            byGame[gid] = { played = 0, wins = 0, losses = 0, ties = 0, netCopper = 0 }
+        end
+        for r = 1, 16 do
+            seed = (seed * 1103515245 + 12345) % 2147483647
+            local gid = FG.GAME_ORDER[(seed % #FG.GAME_ORDER) + 1]
+            local g = byGame[gid]
+            local swing = ((seed % 9) - 4) * 50000 + bias
+            swing = math.floor(swing / 10000) * 10000
+            if swing == 0 then swing = 100000 end
+            cum = cum + swing
+            table.insert(curve, cum)
+            g.played = g.played + 1
+            g.netCopper = g.netCopper + swing
+            if swing > 0 then
+                wins = wins + 1; g.wins = g.wins + 1
+                won = won + swing
+                if swing > bestW then bestW = swing end
+            else
+                losses = losses + 1; g.losses = g.losses + 1
+                lost = lost + math.abs(swing)
+                if math.abs(swing) > worstL then worstL = math.abs(swing) end
+            end
+        end
+        table.insert(out, {
+            name = b.fullName,
+            class = b.class or "WARRIOR",
+            played = wins + losses + ties,
+            wins = wins,
+            losses = losses,
+            ties = ties,
+            totalWonCopper = won,
+            totalLostCopper = lost,
+            netCopper = won - lost,
+            biggestWinCopper = bestW,
+            biggestLossCopper = worstL,
+            byGame = byGame,
+            curve = curve,
+            lastSeen = (time and time()) or 0,
+            online = (i <= 10),
+        })
+    end
+    self._simGuildCache = out
+    return out
+end
+
+function Ledger:GetSortedGuildLeaderboard()
+    local list = {}
+    local myProf = self:BuildMyGuildProfile()
+    table.insert(list, myProf)
+
+    if FG.simMode then
+        local simList = self:GetSimGuildProfiles()
+        for i = 1, #simList do
+            table.insert(list, simList[i])
+        end
+    elseif IsInGuild and IsInGuild() then
+        -- Build live online lookup from WoW guild roster
+        local onlineMap = {}
+        local nGuild = (GetNumGuildMembers and GetNumGuildMembers()) or 0
+        for i = 1, nGuild do
+            local gName, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(i)
+            if gName then
+                local norm = FG:NormalizeName(gName)
+                if norm then onlineMap[norm] = isOnline and true or false end
+            end
+        end
+        local store = self:GetGuildRosterStore()
+        for nm, rec in pairs(store) do
+            if not FG:IsMe(nm) then
+                rec.online = onlineMap[nm] and true or false
+                table.insert(list, rec)
+            end
+        end
+    end
+
+    table.sort(list, function(a, b)
+        if (a.netCopper or 0) ~= (b.netCopper or 0) then
+            return (a.netCopper or 0) > (b.netCopper or 0)
+        end
+        if (a.wins or 0) ~= (b.wins or 0) then
+            return (a.wins or 0) > (b.wins or 0)
+        end
+        return (a.name or "") < (b.name or "")
+    end)
+    return list
 end

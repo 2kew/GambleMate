@@ -18,8 +18,9 @@ local SNAPSHOT_TTL = 10
 local function GetTradePartnerFullName()
     local name, realm = UnitName("NPC")
     if name and name ~= "" and name ~= UNKNOWNOBJECT then
+        name = name:match("^%s*(.-)%s*$") or name
         if realm and realm ~= "" then
-            return FG:NormalizeName(name .. "-" .. realm)
+            return FG:NormalizeName(name .. "-" .. (realm:gsub("[%s%-]", "")))
         end
         return FG:NormalizeName(name)
     end
@@ -529,8 +530,32 @@ end
 function Trade:SimulateBotTrade(botName, intentRole, intentAmount)
     local G = FG.Games
     local short = FG:ShortName(botName)
-    local bal = FG.Ledger and FG.Ledger:GetBankBalance(botName) or 0
     local bet = (G and G.state and G.state.betCopper) or 100000
+
+    -- Player Sim Mode: YOU are trading with the Bot Host (Jaina)! Never allow cashing out other bots!
+    if FG.simAsPlayer then
+        if G and G:HasActiveSession() and G.state.host == botName then
+            local meFull = FG:GetMyFullName()
+            local myBal = FG.Ledger and FG.Ledger:GetBankBalance(meFull) or 0
+            if intentRole == "CASHOUT" then
+                if myBal > 0 then
+                    FG:Print(FG.COLORS.PURPLE .. "[SIM PLAYER]|r " .. short .. " traded " .. FG:FormatMoney(myBal) .. " back to your bags (Cash Out complete!).")
+                    G:CashOutFromBank(meFull, myBal, "Sim Player cash-out from " .. short)
+                    return true
+                end
+            else
+                local depAmt = (intentAmount and intentAmount > 0) and intentAmount or bet
+                FG:Print(FG.COLORS.PURPLE .. "[SIM PLAYER]|r You deposited " .. FG:FormatMoney(depAmt) .. " into " .. short .. "'s Table Bank!")
+                G:DepositToBank(meFull, depAmt, "Sim Player deposit to " .. short)
+                return true
+            end
+            return false
+        end
+        FG:PrintError("Only the Host can deposit or cash out other players.")
+        return false
+    end
+
+    local bal = FG.Ledger and FG.Ledger:GetBankBalance(botName) or 0
 
     if intentRole == "CASHOUT" or (not intentRole and bal > 0 and G and G.state.phase == FG.PHASE.PAYOUT) then
         if bal > 0 then

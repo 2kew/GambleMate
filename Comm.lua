@@ -27,6 +27,11 @@ local ALLOWED_WHISPER_TYPES = {
     HAND = true, -- Invisible per-player private Poker hand delivery
 }
 
+local ALLOWED_GUILD_TYPES = {
+    GUILD_REQ  = true, -- Request guildmates' Gamble Mate Ledger summaries
+    GUILD_STAT = true, -- Broadcast own Ledger summary + equity curve to Guild
+}
+
 local function RegisterPrefix(prefix)
     if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
         return C_ChatInfo.RegisterAddonMessagePrefix(prefix)
@@ -287,14 +292,29 @@ function Comm:Send(msgType, payload)
     return true
 end
 
+-- Invisible addon-to-addon GUILD channel sync strictly for Guild Ledger summaries
+function Comm:SendGuild(msgType, payload)
+    if FG.simMode then return false end
+    if not ALLOWED_GUILD_TYPES[msgType] then return false end
+    if not (IsInGuild and IsInGuild()) then return false end
+
+    local packets = self:BuildPackets(msgType, payload, "GUILD", nil)
+    if not packets then return false end
+    self:EnqueuePackets(packets, msgType)
+    return true
+end
+
 -- Invisible addon-to-addon WHISPER strictly for private cards (e.g. Poker hands)
 function Comm:SendWhisper(targetFullName, msgType, payload)
     if FG.simMode then return false end
     if not ALLOWED_WHISPER_TYPES[msgType] then return false end
     if not targetFullName or FG:IsMe(targetFullName) then return false end
-    if not FG:IsPlayerInGroup(targetFullName) then return false end
+    local unit, member = FG:FindGroupUnitByName(targetFullName)
+    if not unit and not member then return false end
 
-    local packets = self:BuildPackets(msgType, payload, "WHISPER", targetFullName)
+    -- Use client-native GetUnitName(unit, true) so WoW Forever "First Last" whispers always route cleanly!
+    local whisperTarget = (unit and GetUnitName and GetUnitName(unit, true)) or targetFullName
+    local packets = self:BuildPackets(msgType, payload, "WHISPER", whisperTarget)
     if not packets then return false end
     self:EnqueuePackets(packets, msgType)
     return true
@@ -315,20 +335,22 @@ function Comm:OnAddonMessage(text, channel, sender)
 
     -- Strictly allowlist inbound distribution channels BEFORE trusting sender
     local isWhisper = (channel == "WHISPER")
-    if not ALLOWED_ADDON_CHANNELS[channel] and not isWhisper then
+    local isGuild = (channel == "GUILD")
+    if not ALLOWED_ADDON_CHANNELS[channel] and not isWhisper and not isGuild then
         return
     end
 
     local normSender = FG:NormalizeName(sender)
     if not normSender then return end
 
-    -- Validate sender is actually in our current Party or Raid BEFORE marking synced
-    if not FG:IsMe(normSender) and not FG:IsPlayerInGroup(normSender) then
-        return
+    -- Group channels require sender to be in current Party/Raid; GUILD channel is verified by WoW server!
+    if not isGuild then
+        if not FG:IsMe(normSender) and not FG:IsPlayerInGroup(normSender) then
+            return
+        end
+        -- Silently update lastSeen (only fires PEERS_UPDATED if brand new peer!)
+        self:MarkPeerSynced(normSender, nil, false)
     end
-
-    -- Silently update lastSeen (only fires PEERS_UPDATED if brand new peer!)
-    self:MarkPeerSynced(normSender, nil, false)
 
     local kind = string.sub(text, 1, 2)
     if kind == "S|" then
@@ -376,8 +398,11 @@ function Comm:DispatchBody(sender, body, channel)
         payload = ""
     end
 
-    -- WHISPER channel only allows explicitly whitelisted private message types (e.g. HAND)
+    -- WHISPER and GUILD channels only allow explicitly whitelisted message types
     if channel == "WHISPER" and not ALLOWED_WHISPER_TYPES[msgType] then
+        return
+    end
+    if channel == "GUILD" and not ALLOWED_GUILD_TYPES[msgType] then
         return
     end
 

@@ -179,14 +179,36 @@ end
 
 -- Per-game active seat limits (0 = unlimited 40-man! Overflow players become Rail / Bet-Behind bettors!)
 Games.MAX_ACTIVE_SEATS = {
-    BLACKJACK = 4, -- 4 felt seats; extras Bet Behind any seat vs House
-    RACE      = 6, -- 6 3D mount lanes; extras bet on any of the 6 mounts (parimutuel Derby pool)
-    DEATHROLL = 8, -- 8 active rollers; extras back a roller in the Rail Side-Pot
-    SLOTS     = 8, -- 8 active spinners; extras Bet Behind any spinner vs House
-    POKER     = 9, -- 9-seat full-ring Hold'em; extras back a seated player in the Rail Side-Pot
-    DICE      = 0, -- Unlimited 40-man Simultaneous Open Roll!
+    TUG       = 0, -- Unlimited 40-man Even-Team Tug of War (1v1 up to 20v20!)
     BATTLE    = 0, -- Unlimited 40-man 2-side Champion backing!
+    RACE      = 6, -- 6 3D mount lanes; extras bet on any of the 6 mounts (parimutuel Derby pool)
+    DICE      = 0, -- Unlimited 40-man Simultaneous Open Roll!
+    DEATHROLL = 8, -- 8 active rollers; extras back a roller in the Tote Pool
+    POKER     = 5, -- 5-Man Party Texas Hold'em table!
+    BLACKJACK = 4, -- Legacy
+    SLOTS     = 8, -- Legacy
 }
+
+-- Verified Classic humanoid models for Sim Bots & out-of-range raid members in Tug of War!
+Games.TUG_BOT_MODELS = {
+    { displayId = 4527,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\INV_BannerPVP_01" }, -- Thrall
+    { displayId = 5566,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\INV_BannerPVP_02" }, -- Bolvar
+    { displayId = 2970,  camScale = 0.90, posZ = -0.05, icon = "Interface\\Icons\\Spell_Frost_FrostBolt02" }, -- Jaina
+    { displayId = 11657, camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Ability_Marksmanship" }, -- Sylvanas
+    { displayId = 3597,  camScale = 0.96, posZ = -0.06, icon = "Interface\\Icons\\Ability_Warrior_ShieldBash" }, -- Magni
+    { displayId = 7274,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Spell_Arcane_StarFire" }, -- Tyrande
+    { displayId = 4307,  camScale = 1.06, posZ = -0.08, icon = "Interface\\Icons\\Ability_WarStomp" }, -- Cairne
+    { displayId = 4526,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Ability_Whirlwind" }, -- Herod
+}
+
+function Games:GetTugBotModel(fullName)
+    local s = tostring(fullName or "Bot")
+    local h = 0
+    for i = 1, #s do
+        h = (h * 31 + string.byte(s, i)) % 100000
+    end
+    return self.TUG_BOT_MODELS[(h % #self.TUG_BOT_MODELS) + 1]
+end
 
 function Games:GetMaxActiveSeats(gameId)
     local gid = gameId or (self.state and self.state.game)
@@ -205,7 +227,7 @@ function Games:GetSeatPlayers(onlyReady)
         if p.role ~= "RAIL" then
             if not onlyReady then
                 table.insert(out, p)
-            elseif p.nextVote ~= "CASH" and (p.name == self.state.host or (p.bankCopper or 0) >= entry) then
+            elseif p.nextVote ~= "CASH" and p.nextVote ~= "SKIP" and (p.name == self.state.host or (p.bankCopper or 0) >= entry) then
                 table.insert(out, p)
             end
         end
@@ -221,7 +243,7 @@ function Games:GetRailPlayers(onlyReady)
         if p.role == "RAIL" then
             if not onlyReady then
                 table.insert(out, p)
-            elseif p.nextVote ~= "CASH" and (p.name == self.state.host or (p.bankCopper or 0) >= entry) then
+            elseif p.nextVote ~= "CASH" and p.nextVote ~= "SKIP" and (p.name == self.state.host or (p.bankCopper or 0) >= entry) then
                 table.insert(out, p)
             end
         end
@@ -297,29 +319,128 @@ function Games:NormalizeSeatAndRailRoles(promoteToFillMin)
         end
     end
 
-    -- Ensure every RAIL bettor has a valid backTarget pointing to an active SEAT player
+    -- Ensure every RAIL bettor has a valid backTarget pointing to an active SEAT player.
+    -- Sim Bots pick with realistic favorite/underdog weighting instead of all stacking onto Seat #1!
     local defaultTarget = seatList[1] and seatList[1].name or ""
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         if p.role == "RAIL" then
             if not p.backTarget or p.backTarget == "" or not seatMap[p.backTarget] then
-                p.backTarget = defaultTarget
+                if FG:IsSimBot(p.name) and #seatList > 1 then
+                    p.backTarget = self:PickWeightedSimRailTarget(seatList)
+                else
+                    p.backTarget = defaultTarget
+                end
             end
         end
     end
 end
 
-function Games:GetRailBackersCount(seatFullName)
+-- Realistic favorite/underdog distribution for Sim Bot side bettors so Tote odds vary naturally across seats!
+function Games:PickWeightedSimRailTarget(seatList)
+    if not seatList or #seatList == 0 then return "" end
+    if #seatList == 1 then return seatList[1].name end
+    local sid = (self.state and self.state.sessionId) or 1
+    local fav1 = (sid % #seatList) + 1
+    local fav2 = ((fav1) % #seatList) + 1
+    local roll = math.random(1, 100)
+    if roll <= 34 then
+        return seatList[fav1].name
+    elseif roll <= 58 then
+        return seatList[fav2].name
+    else
+        return seatList[math.random(1, #seatList)].name
+    end
+end
+
+function Games:GetRailBackers(seatFullName, includeInactive)
     local norm = FG:NormalizeName(seatFullName)
-    if not norm or not self.state or not self.state.players then return 0 end
-    local cnt = 0
+    local list = {}
+    if not norm or not self.state or not self.state.players then return list end
+    local inBreak = (self.state.phase == FG.PHASE.LOBBY or self.state.phase == FG.PHASE.PAYOUT)
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         if p.role == "RAIL" and p.backTarget == norm then
-            cnt = cnt + 1
+            local skipped = inBreak and (p.nextVote == "SKIP" or p.nextVote == "CASH")
+            if includeInactive or not skipped then
+                if FG:IsMe(p.name) then
+                    table.insert(list, 1, p) -- Always put YOU first so your bet stands out immediately!
+                else
+                    table.insert(list, p)
+                end
+            end
         end
     end
-    return cnt
+    return list
+end
+
+-- Live Parimutuel Tote Odds for Mount Derby & Deathroll:
+-- Returns both the seat's CURRENT odds and exact preview payout IF YOU back this seat!
+function Games:GetSeatToteOdds(seatFullName)
+    local st = self.state
+    local norm = FG:NormalizeName(seatFullName)
+    if not st or not norm then return { backers = 0, otherBackers = 0, pay = 0, mult = 0, curPay = 0, curMult = 0, pot = 0, livePot = 0, tickets = 1, curTickets = 1 } end
+    local bet = st.betCopper or 0
+    local entry = self:GetRoundEntryCopper()
+    local me = self:GetMyPlayerEntry()
+    local isPlaying = (st.phase == FG.PHASE.PLAYING)
+
+    -- Compute active funded pool + active funded backers on this seat
+    local activeCount = 0
+    local meInPool = false
+    local activeBackers = 0
+    local otherBackers = 0
+    for i = 1, #(st.players or {}) do
+        local p = st.players[i]
+        local active = isPlaying or (p.nextVote ~= "SKIP" and p.nextVote ~= "CASH" and (p.name == st.host or (p.bankCopper or 0) >= entry))
+        if active then
+            activeCount = activeCount + 1
+            if FG:IsMe(p.name) then meInPool = true end
+            if p.role == "RAIL" and p.backTarget == norm then
+                activeBackers = activeBackers + 1
+                if not FG:IsMe(p.name) then
+                    otherBackers = otherBackers + 1
+                end
+            end
+        end
+    end
+
+    local livePot = (isPlaying and (st.potCopper or 0) > 0) and st.potCopper or (activeCount * bet)
+    -- If YOU are not yet counted in the funded active pool (unfunded / sitting out / spectator), preview pot WITH your bet!
+    local previewPot = livePot
+    if not isPlaying and not meInPool then
+        previewPot = livePot + bet
+    end
+
+    local curTickets = 1 + activeBackers
+    local myTickets = 1 + otherBackers + 1 -- 1 racer + other backers on this seat + YOU
+    local myOnThis = (me ~= nil and me.role == "RAIL" and me.backTarget == norm and (isPlaying or (me.nextVote ~= "SKIP" and me.nextVote ~= "CASH")))
+
+    local curDist = self:ComputePvpDistribution(livePot, 1)
+    local curPay = (curTickets > 0) and math.floor(curDist / curTickets) or 0
+    local curMult = (bet > 0 and curPay > 0) and (curPay / bet) or 0
+
+    local dist = self:ComputePvpDistribution(previewPot, 1)
+    local pay = (myTickets > 0) and math.floor(dist / myTickets) or 0
+    local mult = (bet > 0 and pay > 0) and (pay / bet) or 0
+
+    return {
+        backers = activeBackers,
+        otherBackers = otherBackers,
+        pay = pay,
+        mult = mult,
+        curPay = curPay,
+        curMult = curMult,
+        pot = previewPot,
+        livePot = livePot,
+        tickets = myTickets,
+        curTickets = curTickets,
+        myOnThis = myOnThis,
+    }
+end
+
+function Games:GetRailBackersCount(seatFullName)
+    return #self:GetRailBackers(seatFullName)
 end
 
 Games.FUNNY_MOUNT_NAMES = {
@@ -922,8 +1043,8 @@ end
 -- Session State, Table Pinning, & Reload Persistence
 ---------------------------------------------------------------------
 function Games:CreateEmptyState()
-    local savedGame = FG:GetSetting("lastGame", FG.GAMES.BLACKJACK)
-    if not FG.GAME_INFO[savedGame] then savedGame = FG.GAMES.BLACKJACK end
+    local savedGame = FG:GetSetting("lastGame", FG.GAMES.TUG)
+    if not FG:IsActiveGame(savedGame) then savedGame = FG.GAMES.TUG end
     return {
         tableId = 0,
         sessionId = 0,
@@ -943,6 +1064,7 @@ function Games:CreateEmptyState()
         battleMatchup = FG:GetSetting("battleMatchup", 1),
         battle = nil,
         race = nil, -- { winnerIdx, totalTicks, racers = { { path = {}, events = {} }, ... } }
+        tug = nil,  -- { phase, countdown, ropePos, p1, p2, elapsed, maxTime, winnerSide, mvpName, mvpPulls, teamSize }
         poker = nil, -- { street, board = {}, currentBet = 0, streetRaises = 0, betStep = 0 }
         spectators = {},
         finishBanner = "",
@@ -1031,6 +1153,14 @@ function Games:Init()
 
     FG.Comm:RegisterHandler("VOTE", function(sender, payload)
         if self:IsHost() then self:HandleNextRoundVote(sender, payload) end
+    end)
+
+    FG.Comm:RegisterHandler("TUG_PULL", function(sender, payload)
+        if self:IsHost() then self:HandleTugPull(sender, tonumber(payload) or 0) end
+    end)
+
+    FG.Comm:RegisterHandler("TUG_SYNC", function(sender, payload)
+        self:OnReceiveTugSync(sender, payload)
     end)
 
     FG.Comm:RegisterHandler("HOST_END", function(sender, payload)
@@ -1155,8 +1285,10 @@ function Games:RestoreHostSessionIfNeeded()
 end
 
 function Games:ResetLocalState()
+    self:StopTugTimers()
     local prevBet = (self.state and self.state.betCopper) or FG:GetSetting("defaultBetCopper", 100000)
-    local prevGame = (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.BLACKJACK)
+    local prevGame = (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.TUG)
+    if not FG:IsActiveGame(prevGame) then prevGame = FG.GAMES.TUG end
     self.state = self:CreateEmptyState()
     self.state.betCopper = prevBet
     self.state.game = prevGame
@@ -1173,6 +1305,12 @@ end
 
 function Games:IsHost()
     return self.state and self.state.host ~= nil and FG:IsMe(self.state.host)
+end
+
+-- True when this client owns game engine authority (real Host, OR local Bot Host in Sim Player Mode!)
+function Games:IsAuthority()
+    if self:IsHost() then return true end
+    return FG.simMode and FG.simAsPlayer and self.state and self.state.host ~= nil and FG:IsSimBot(self.state.host)
 end
 
 function Games:GetPlayerEntry(name)
@@ -1213,12 +1351,12 @@ end
 function Games:RefreshPlayerBanks()
     if not self.state then return end
     local entry = self:GetRoundEntryCopper()
-    local isHost = self:IsHost()
+    local isAuth = self:IsAuthority()
     for i = 1, #(self.state.players or {}) do
         local p = self.state.players[i]
-        if isHost then
+        if isAuth then
             if p.name == self.state.host then
-                p.bankCopper = (GetMoney and GetMoney()) or 0
+                p.bankCopper = FG.simMode and 500000000 or ((GetMoney and GetMoney()) or 0)
             else
                 p.bankCopper = FG.Ledger and FG.Ledger:GetBankBalance(p.name) or 0
             end
@@ -1233,32 +1371,52 @@ function Games:RefreshPlayerBanks()
 end
 
 function Games:DepositToBank(playerName, copperReceived, note)
-    if not self:IsHost() then return false end
+    if not self:IsAuthority() then return false end
     local norm = FG:NormalizeName(playerName)
-    if not norm or FG:IsMe(norm) then return false end
+    if not norm or norm == self.state.host then return false end
     copperReceived = math.floor(tonumber(copperReceived) or 0)
     if copperReceived <= 0 then return false end
 
     FG.Ledger:AdjustBank(norm, copperReceived, "DEPOSIT", self.state.sessionId or 0, note or "Table Bank deposit")
 
-    -- Auto-seat player if they aren't seated yet (in Lobby or Payout)
+    -- Auto-seat player if they aren't seated yet (in Lobby or Payout), or queue auto-rejoin if mid-round!
     if self.state.phase == FG.PHASE.LOBBY or self.state.phase == FG.PHASE.PAYOUT then
-        if not self:GetPlayerEntry(norm) then
+        local existing = self:GetPlayerEntry(norm)
+        if not existing then
             local p = self:AddPlayerInternal(norm)
-            if p and self.state.phase == FG.PHASE.PAYOUT then
-                p.status = "NEXT"
-                p.resultText = "Deposited"
-                p.payoutPaid = true
+            if p then
+                p.nextVote = "" -- Pause so they can pick their horse / bet before locking in!
+                if self.state.phase == FG.PHASE.PAYOUT then
+                    p.status = "NEXT"
+                    p.resultText = "Deposited"
+                    p.payoutPaid = true
+                end
+                if self._pendingRailTarget and self._pendingRailTarget[norm] and p.role == "RAIL" then
+                    local qt = self:GetPlayerEntry(self._pendingRailTarget[norm])
+                    if qt and qt.role ~= "RAIL" then p.backTarget = qt.name end
+                    self._pendingRailTarget[norm] = nil
+                end
             end
             for i = #(self.state.spectators or {}), 1, -1 do
                 if self.state.spectators[i] == norm then
                     table.remove(self.state.spectators, i)
                 end
             end
+        elseif existing.nextVote == "CASH" or existing.nextVote == "SKIP" then
+            existing.nextVote = ""
+        end
+        if self._pendingRejoin then self._pendingRejoin[norm] = nil end
+        if self._sittingOutNext then self._sittingOutNext[norm] = nil end
+    elseif self.state.phase == FG.PHASE.PLAYING then
+        if not self:GetPlayerEntry(norm) then
+            self._pendingRejoin = self._pendingRejoin or {}
+            self._pendingRejoin[norm] = true
         end
     end
 
     self:RefreshPlayerBanks()
+    self:BalanceSimTugBots()
+    self:RecalcPot()
     FG:PlaySound("COIN")
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
@@ -1284,9 +1442,9 @@ function Games:OnInboundWhisper(msg, sender)
 end
 
 function Games:CashOutFromBank(playerName, copperPaid, note)
-    if not self:IsHost() then return false end
+    if not self:IsAuthority() then return false end
     local norm = FG:NormalizeName(playerName)
-    if not norm or FG:IsMe(norm) then return false end
+    if not norm or norm == self.state.host then return false end
     copperPaid = math.floor(tonumber(copperPaid) or 0)
     if copperPaid <= 0 then return false end
 
@@ -1339,13 +1497,18 @@ end
 function Games:GetBattleImpliedPayouts()
     local st = self.state
     if not st then return { c1 = 0, c2 = 0, pot = 0, mult1 = 0, mult2 = 0, pay1 = 0, pay2 = 0 } end
-    local ready = self:GetReadyPlayers()
+    local isPlaying = (st.phase == FG.PHASE.PLAYING)
+    local entry = self:GetRoundEntryCopper()
     local c1, c2 = 0, 0
-    for i = 1, #ready do
-        if ready[i].side == 2 then c2 = c2 + 1 else c1 = c1 + 1 end
+    for i = 1, #(st.players or {}) do
+        local p = st.players[i]
+        local active = isPlaying or (p.nextVote ~= "SKIP" and p.nextVote ~= "CASH" and (p.name == st.host or (p.bankCopper or 0) >= entry))
+        if active then
+            if p.side == 2 then c2 = c2 + 1 else c1 = c1 + 1 end
+        end
     end
     local bet = st.betCopper or 0
-    local pot = (c1 + c2) * bet
+    local pot = (isPlaying and (st.potCopper or 0) > 0) and st.potCopper or ((c1 + c2) * bet)
     local dist = self:ComputePvpDistribution(pot, 1)
     local pay1 = (c1 > 0) and math.floor(dist / c1) or 0
     local pay2 = (c2 > 0) and math.floor(dist / c2) or 0
@@ -1369,8 +1532,8 @@ function Games:ClaimHost(gameId, betCopper)
         return false
     end
 
-    local chosenGame = gameId or (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.BLACKJACK)
-    if not FG.GAME_INFO[chosenGame] then chosenGame = FG.GAMES.BLACKJACK end
+    local chosenGame = gameId or (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.TUG)
+    if not FG:IsActiveGame(chosenGame) then chosenGame = FG.GAMES.TUG end
     local chosenBet = betCopper or (self.state and self.state.betCopper) or FG:GetSetting("defaultBetCopper", 100000)
     if chosenBet < 100 then chosenBet = 100 end
 
@@ -1401,18 +1564,20 @@ function Games:ClaimHost(gameId, betCopper)
         self:AddPlayerInternal(self.state.host)
     end
 
-    -- Preserve seated group players when returning to Lobby (their Bank stacks stay 100% intact!)
+    -- Preserve seated group players when returning to Lobby (skip anyone who cashed out; Bank stacks stay 100% intact!)
     if prevPlayers then
         for i = 1, #prevPlayers do
-            local nm = prevPlayers[i].name
-            if nm ~= self.state.host and FG:IsPlayerInGroup(nm) then
+            local prevP = prevPlayers[i]
+            local nm = prevP.name
+            if nm ~= self.state.host and prevP.nextVote ~= "CASH" and FG:IsPlayerInGroup(nm) then
                 local p = self:AddPlayerInternal(nm)
                 if p then
-                    p.side = prevPlayers[i].side or 1
-                    p.mountId = prevPlayers[i].mountId or p.mountId
-                    p.mountName = prevPlayers[i].mountName or p.mountName
-                    p.role = prevPlayers[i].role or p.role
-                    p.backTarget = prevPlayers[i].backTarget or p.backTarget
+                    p.side = prevP.side or 1
+                    p.mountId = prevP.mountId or p.mountId
+                    p.mountName = prevP.mountName or p.mountName
+                    p.role = prevP.role or p.role
+                    p.backTarget = prevP.backTarget or p.backTarget
+                    p.nextVote = ""
                 end
             end
         end
@@ -1439,7 +1604,10 @@ function Games:ClaimHost(gameId, betCopper)
         end
     end
 
+    self:NormalizeSeatAndRailRoles(false)
     self:RefreshPlayerBanks()
+    self:BalanceSimTugBots()
+    self:RecalcPot()
     self:BroadcastState()
 
     if not prevTableId then
@@ -1452,21 +1620,108 @@ function Games:ClaimHost(gameId, betCopper)
         ))
     end
     FG:FireCallback("STATE_UPDATED")
+    if FG.simMode then
+        self:ScheduleSimBotLobbyVotes()
+    end
+    return true
+end
+
+-- Start a Bot-Hosted table (Jaina-SimBot as Host) so you can test the 100% authentic Player experience locally!
+function Games:StartSimAsPlayerTable(gameId, betCopper, preserveExisting)
+    if not FG.simMode then return false end
+    FG.simAsPlayer = true
+
+    local chosenGame = gameId or (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.TUG)
+    if not FG:IsActiveGame(chosenGame) then chosenGame = FG.GAMES.TUG end
+    local chosenBet = betCopper or (self.state and self.state.betCopper) or FG:GetSetting("defaultBetCopper", 100000)
+    if chosenBet < 100 then chosenBet = 100 end
+
+    FG:SaveSetting("lastGame", chosenGame)
+    FG:SaveSetting("defaultBetCopper", chosenBet)
+
+    local botHost = FG.SIM_BOT_POOL[1].fullName
+    local prevPlayers = (preserveExisting and self.state and self.state.players) or nil
+    local prevTableId = (preserveExisting and self.state and self.state.tableId and self.state.tableId > 0) and self.state.tableId or nil
+    local prevRev = (preserveExisting and self.state and self.state.rev) or 0
+
+    self.state = self:CreateEmptyState()
+    self.state.tableId = prevTableId or math.floor((time and time() or 1000) * 100 + math.random(10, 99))
+    self.state.sessionId = math.floor((time and time() or 1000) * 100 + math.random(10, 99))
+    self.state.rev = prevRev + 1
+    self.state.host = botHost
+    self.state.game = chosenGame
+    self.state.phase = FG.PHASE.LOBBY
+    self.state.betCopper = chosenBet
+    self.state.deathrollMax = self:GetDeathrollStartMax()
+    local savedMatchup = FG:GetSetting("battleMatchup", 1)
+    if savedMatchup < 1 or savedMatchup > #self.BATTLE_MATCHUPS then savedMatchup = 1 end
+    self.state.battleMatchup = savedMatchup
+    self._deck = {}
+    self._pokerDiscards = {}
+    self._myPrivatePokerHand = nil
+    self._betChangedNotice = nil
+
+    -- Seat Bot Host Jaina if this game seats the host
+    if self:IsHostSeatedGame(chosenGame) then
+        self:AddPlayerInternal(botHost)
+    end
+
+    -- Preserve players if returning to Lobby from Payout (keeps YOUR seat & Table Bank stack; skips cashed-out players!)
+    if prevPlayers then
+        for i = 1, #prevPlayers do
+            local prevP = prevPlayers[i]
+            local nm = prevP.name
+            if nm ~= botHost and prevP.nextVote ~= "CASH" then
+                local p = self:AddPlayerInternal(nm)
+                if p then
+                    p.side = prevP.side or 1
+                    p.mountId = prevP.mountId or p.mountId
+                    p.mountName = prevP.mountName or p.mountName
+                    p.role = prevP.role or p.role
+                    p.backTarget = prevP.backTarget or p.backTarget
+                    p.nextVote = ""
+                end
+            end
+        end
+    end
+
+    -- Populate remaining Sim Bots and seed their virtual Table Bank stacks
+    for i = 2, #FG.SIM_BOTS do
+        local b = FG.SIM_BOTS[i]
+        if b.defaultPaid and FG.Ledger and FG.Ledger:GetBankBalance(b.fullName) == 0 then
+            FG.Ledger:AdjustBank(b.fullName, chosenBet * 10, "DEPOSIT", self.state.sessionId, "Sim Bot starting stack")
+        end
+        self:AddPlayerInternal(b.fullName)
+    end
+
+    self:NormalizeSeatAndRailRoles(false)
+    self:RefreshPlayerBanks()
+    self:BalanceSimTugBots()
+    self:RecalcPot()
+    FG:FireCallback("STATE_UPDATED")
+    self:ScheduleSimBotLobbyVotes()
+
+    if not preserveExisting then
+        local info = FG.GAME_INFO[chosenGame]
+        FG:Print(string.format("%s[SIM PLAYER]|r %s opened a %s table (%s buy-in). Click %sJoin table|r -> %sDeposit|r, pick your bet, then click %sLock Bet|r!",
+            FG.COLORS.PURPLE, FG:ShortName(botHost), info and info.display or chosenGame, FG:FormatMoneyPlain(chosenBet),
+            FG.COLORS.GREEN, FG.COLORS.GOLD, FG.COLORS.GREEN))
+    end
     return true
 end
 
 -- Dynamically adds or trims Sim Bots when switching between 4 / 10 / 20 / 40-man raid size in Lobby!
 function Games:SyncSimLobbyRoster()
-    if not FG.simMode or not self:IsHost() or not self:HasActiveSession() then return end
+    if not FG.simMode or not self:IsAuthority() or not self:HasActiveSession() then return end
     if self.state.phase ~= FG.PHASE.LOBBY then return end
     local allowed = {}
     for i = 1, #FG.SIM_BOTS do
         allowed[FG.SIM_BOTS[i].fullName] = true
     end
-    -- Trim bots above the newly selected raid size
+    -- Trim bots above the newly selected raid size (never remove Bot Host!)
     for i = #self.state.players, 1, -1 do
         local nm = self.state.players[i].name
-        if FG:IsSimBot(nm) and not allowed[nm] then
+        if FG:IsSimBot(nm) and nm ~= self.state.host and not allowed[nm] then
             table.remove(self.state.players, i)
         end
     end
@@ -1474,19 +1729,63 @@ function Games:SyncSimLobbyRoster()
     local bet = self.state.betCopper or 100000
     for i = 1, #FG.SIM_BOTS do
         local b = FG.SIM_BOTS[i]
-        if b.defaultPaid and FG.Ledger and FG.Ledger:GetBankBalance(b.fullName) == 0 then
-            FG.Ledger:AdjustBank(b.fullName, bet * 10, "DEPOSIT", self.state.sessionId or 0, "Sim Bot starting stack")
+        if b.fullName ~= self.state.host or self:IsHostSeatedGame(self.state.game) then
+            if b.fullName ~= self.state.host and b.defaultPaid and FG.Ledger and FG.Ledger:GetBankBalance(b.fullName) == 0 then
+                FG.Ledger:AdjustBank(b.fullName, bet * 10, "DEPOSIT", self.state.sessionId or 0, "Sim Bot starting stack")
+            end
+            self:AddPlayerInternal(b.fullName)
         end
-        self:AddPlayerInternal(b.fullName)
     end
     self:NormalizeSeatAndRailRoles(false)
     self:RefreshPlayerBanks()
+    self:BalanceSimTugBots()
+    self:RecalcPot()
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
 end
 
+-- Dynamically balance Sim Bots around human player(s) in Tug of War Lobby so Sim Mode always forms clean even teams (N vs N)!
+function Games:BalanceSimTugBots()
+    if not FG.simMode or not self:IsAuthority() or not self.state then return end
+    if self.state.game ~= FG.GAMES.TUG or self.state.phase ~= FG.PHASE.LOBBY then return end
+
+    local entry = self:GetRoundEntryCopper()
+    local h1, h2 = 0, 0
+    local bots = {}
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        local funded = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+        if funded and p.nextVote ~= "CASH" then
+            if FG:IsSimBot(p.name) then
+                -- Re-evaluate all funded Sim Bots (including any bot that previously sat out for parity!)
+                table.insert(bots, p)
+            elseif p.nextVote ~= "SKIP" then
+                if p.side == 2 then h2 = h2 + 1 else h1 = h1 + 1 end
+            end
+        end
+    end
+
+    local totalFunded = h1 + h2 + #bots
+    if (totalFunded % 2) == 1 and #bots > 0 then
+        local sitBot = table.remove(bots)
+        sitBot.nextVote = "SKIP"
+    end
+
+    local targetEach = math.floor((h1 + h2 + #bots) / 2)
+    local c1, c2 = h1, h2
+    for i = 1, #bots do
+        local b = bots[i]
+        if c1 < targetEach then
+            b.side = 1; c1 = c1 + 1
+        else
+            b.side = 2; c2 = c2 + 1
+        end
+        b.nextVote = "CONT"
+    end
+end
+
 function Games:HostChangeBuyIn(newBetCopper)
-    if not self:IsHost() or not self:HasActiveSession() then return false end
+    if not self:IsAuthority() or not self:HasActiveSession() then return false end
     if self.state.phase ~= FG.PHASE.PAYOUT and self.state.phase ~= FG.PHASE.LOBBY then
         FG:PrintError("You can only change the buy-in between rounds or in the Lobby.")
         return false
@@ -1571,8 +1870,25 @@ function Games:SetLobbyConfig(gameId, betCopper)
 end
 
 -- Return to Lobby WITHOUT ever wiping Table Bank stacks!
+-- For Battle Arena, rolls a brand-new champion matchup right as you enter Lobby so everyone sees who's fighting BEFORE betting!
 function Games:ReturnToLobby()
-    if not self:IsHost() then return end
+    if not self:IsAuthority() then return end
+    self:StopTugTimers()
+    self._autoContinuePending = false
+    if self.state and self.state.game == FG.GAMES.BATTLE and #self.BATTLE_MATCHUPS > 1 then
+        local prevM = self.state.battleMatchup or 1
+        local nextM = prevM
+        local tries = 0
+        while nextM == prevM and tries < 8 do
+            nextM = math.random(1, #self.BATTLE_MATCHUPS)
+            tries = tries + 1
+        end
+        FG:SaveSetting("battleMatchup", nextM)
+    end
+    if FG.simMode and FG.simAsPlayer then
+        self:StartSimAsPlayerTable(self.state.game, self.state.betCopper, true)
+        return
+    end
     self:ClaimHost(self.state.game, self.state.betCopper)
 end
 
@@ -1694,7 +2010,7 @@ function Games:AddPlayerInternal(fullName)
         defMountName = (savedN and savedN ~= "") and self:SanitizeMountName(savedN, defMountId) or self:PickRandomFunnyMountName()
     elseif FG:IsSimBot(norm) then
         local botNames = { Jaina = "Frosty Biscuits", Uther = "Holy Honse", Sylvanas = "Banshee Zoomer" }
-        defMountName = botNames[FG:ShortName(norm)] or self:PickRandomFunnyMountName()
+        defMountName = botNames[FG:FirstName(norm)] or self:PickRandomFunnyMountName()
     else
         defMountName = self:GetRaceMount(defMountId).name
     end
@@ -1728,6 +2044,7 @@ function Games:AddPlayerInternal(fullName)
         mountName = defMountName,
         role = role,
         backTarget = backTarget,
+        nextBackTarget = "",
         eliminated = false,
         doubled = false,
         nextVote = "", -- "" | "CONT" | "CASH"
@@ -1742,10 +2059,12 @@ end
 
 function Games:RecalcPot()
     local pot = 0
-    local separateRail = (self.state.game == FG.GAMES.POKER or self.state.game == FG.GAMES.DEATHROLL)
+    local separateRail = (self.state.game == FG.GAMES.POKER) -- Poker seats raise independently; Derby & Deathroll share unified Tote Pool!
+    local inBreak = (self.state.phase == FG.PHASE.LOBBY or self.state.phase == FG.PHASE.PAYOUT)
     for i = 1, #(self.state.players or {}) do
         local p = self.state.players[i]
-        if p.paidBet and (not separateRail or p.role ~= "RAIL") then
+        local active = (not inBreak) or (p.nextVote ~= "SKIP" and p.nextVote ~= "CASH")
+        if active and p.paidBet and (not separateRail or p.role ~= "RAIL") then
             pot = pot + (p.bet or 0)
         end
     end
@@ -1757,8 +2076,8 @@ function Games:GetReadyPlayers()
     local entry = self:GetRoundEntryCopper()
     for i = 1, #(self.state.players or {}) do
         local p = self.state.players[i]
-        -- Anyone who voted Cash Out steps out of the next round cleanly!
-        if p.nextVote ~= "CASH" then
+        -- Anyone who voted Cash Out or Sit Out steps out of this round cleanly!
+        if p.nextVote ~= "CASH" and p.nextVote ~= "SKIP" then
             local hasStack = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
             if hasStack then
                 table.insert(ready, p)
@@ -1768,14 +2087,43 @@ function Games:GetReadyPlayers()
     return ready
 end
 
+function Games:GetBettingCheckInCounts()
+    local st = self.state
+    local entry = self:GetRoundEntryCopper()
+    local locked, deciding, sittingOut, unfunded, total = 0, 0, 0, 0, 0
+    for i = 1, #(st and st.players or {}) do
+        local p = st.players[i]
+        total = total + 1
+        local funded = (p.name == st.host) or ((p.bankCopper or 0) >= entry)
+        if p.nextVote == "SKIP" or p.nextVote == "CASH" then
+            sittingOut = sittingOut + 1
+        elseif not funded then
+            unfunded = unfunded + 1
+        elseif p.nextVote == "CONT" then
+            locked = locked + 1
+        else
+            deciding = deciding + 1
+        end
+    end
+    return { locked = locked, deciding = deciding, sittingOut = sittingOut, unfunded = unfunded, total = total }
+end
+
 ---------------------------------------------------------------------
--- Player Voting: Continue vs Cash Out (Auto-Continues Without Host!)
+-- Player Voting:
+--   In LOBBY: "CONT" (Lock Bet) | "SKIP" (Sit Out) | "CASH" (Cash Out) | ""
+--             Auto-starts the round once ALL players lock in / sit out!
+--   In PAYOUT: "LOBBY" (Ready for Next Lobby) | "CASH" (Cash Out)
+--             Always returns cleanly to LOBBY between rounds!
 ---------------------------------------------------------------------
 function Games:SendNextRoundVote(vote)
-    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.PAYOUT then return end
-    if vote ~= "CONT" and vote ~= "CASH" then return end
+    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.PAYOUT and self.state.phase ~= FG.PHASE.LOBBY) then return end
+    if vote ~= "CONT" and vote ~= "SKIP" and vote ~= "CASH" and vote ~= "LOBBY" and vote ~= "" then return end
     self._betChangedNotice = nil
-    if self:IsHost() then
+    if self.state.phase == FG.PHASE.PAYOUT and vote == "LOBBY" and self:IsAuthority() then
+        self:ReturnToLobby()
+        return
+    end
+    if self:IsAuthority() then
         self:HandleNextRoundVote(FG:GetMyFullName(), vote)
     else
         FG.Comm:Send("VOTE", vote)
@@ -1783,44 +2131,69 @@ function Games:SendNextRoundVote(vote)
 end
 
 function Games:HandleNextRoundVote(sender, vote)
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.PAYOUT then return end
-    if vote ~= "CONT" and vote ~= "CASH" then return end
+    if not self:IsAuthority() or (self.state.phase ~= FG.PHASE.PAYOUT and self.state.phase ~= FG.PHASE.LOBBY) then return end
+    if vote ~= "CONT" and vote ~= "SKIP" and vote ~= "CASH" and vote ~= "LOBBY" and vote ~= "" then return end
     local norm = FG:NormalizeName(sender)
     local p = self:GetPlayerEntry(norm)
     if not p then return end
 
     p.nextVote = vote
-    if vote == "CASH" and not FG:IsMe(norm) then
+    if vote == "CASH" and norm ~= self.state.host then
         local bal = FG.Ledger and FG.Ledger:GetBankBalance(norm) or 0
         if bal > 0 then
             self.cashoutRequests[norm] = (GetTime and GetTime()) or 1
             FG:PlaySound("COIN")
-            FG:Print(FG.COLORS.GOLD .. FG:ShortName(norm) .. " voted CASH OUT (" .. FG:FormatMoney(bal) .. ")!|r Added to Cash-Out queue.")
+            if self:IsHost() then
+                FG:Print(FG.COLORS.GOLD .. FG:ShortName(norm) .. " voted CASH OUT (" .. FG:FormatMoney(bal) .. ")!|r Added to Cash-Out queue.")
+            end
         end
     else
+        if self.cashoutRequests and self.cashoutRequests[norm] then
+            self.cashoutRequests[norm] = nil
+        end
         FG:PlaySound("CLICK")
     end
 
+    self:BalanceSimTugBots()
+    self:RecalcPot()
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
-    self:CheckAutoContinueFromVotes()
+    if self.state.phase == FG.PHASE.LOBBY then
+        self:CheckAutoStartFromLobbyVotes()
+    elseif self.state.phase == FG.PHASE.PAYOUT then
+        self:CheckAutoReturnToLobby()
+    end
 end
 
-function Games:CheckAutoContinueFromVotes()
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.PAYOUT then return end
+-- Auto-start from LOBBY once every player at the table has locked their bet or chosen Sit Out / Cash Out!
+-- NEVER auto-starts while ANY human player is still undecided (or while a non-seated Dealer Host hasn't clicked Start)!
+function Games:CheckAutoStartFromLobbyVotes()
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.LOBBY then return end
     if self.closingCashoutMode then return end
     if self._autoContinuePending then return end
+
+    -- In Host mode (non-SimPlayer), if the human Host is Dealer (not seated in players, e.g. Blackjack), let the Host click Start!
+    if self:IsHost() and not self:GetPlayerEntry(self.state.host) then
+        return
+    end
 
     local entry = self:GetRoundEntryCopper()
     local contCount = 0
     local eligibleCount = 0
     for i = 1, #(self.state.players or {}) do
         local p = self.state.players[i]
+        local isBot = FG:IsSimBot(p.name)
         local isFunded = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+
+        -- NEVER auto-start while ANY human player at the table hasn't clicked Lock Bet / Sit Out / Cash Out!
+        if not isBot and p.nextVote == "" then
+            return
+        end
+
         if isFunded then
             eligibleCount = eligibleCount + 1
             if p.nextVote == "" then
-                return -- Still waiting for a funded player to vote Continue or Cash Out!
+                return
             elseif p.nextVote == "CONT" then
                 contCount = contCount + 1
             end
@@ -1828,41 +2201,141 @@ function Games:CheckAutoContinueFromVotes()
     end
 
     if eligibleCount == 0 or contCount == 0 then return end
-    local canGo = self:CanContinueNextRound()
-    if not canGo then return end
+    if not self:CanStartRound() then return end
 
     local sid = self.state.sessionId
     self._autoContinuePending = true
-    FG:After(1.3, function()
+    FG:After(1.1, function()
         self._autoContinuePending = false
-        if self:IsHost() and self.state and self.state.phase == FG.PHASE.PAYOUT and self.state.sessionId == sid and not self.closingCashoutMode then
-            if self:CanContinueNextRound() then
-                self:ContinueNextRound()
+        if self:IsAuthority() and self.state and self.state.phase == FG.PHASE.LOBBY and self.state.sessionId == sid and not self.closingCashoutMode then
+            if self:CanStartRound() then
+                self:StartGame()
             end
         end
     end)
 end
 
-function Games:ScheduleSimBotVotes()
-    if not FG.simMode or not self:IsHost() or self.state.phase ~= FG.PHASE.PAYOUT then return end
-    local sid = self.state.sessionId
-    FG:After(1.1, function()
-        if not FG.simMode or not self:IsHost() or not self.state or self.state.phase ~= FG.PHASE.PAYOUT or self.state.sessionId ~= sid then return end
-        local entry = self:GetRoundEntryCopper()
-        for i = 1, #self.state.players do
-            local p = self.state.players[i]
-            if FG:IsSimBot(p.name) and p.nextVote == "" and (p.bankCopper or 0) >= entry then
-                p.nextVote = "CONT"
+-- In real multiplayer PAYOUT, if every player clicks Next Lobby (or Cash Out), automatically return everyone to LOBBY!
+function Games:CheckAutoReturnToLobby()
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.PAYOUT then return end
+    if self.closingCashoutMode or self._autoContinuePending then return end
+    local total = 0
+    local lobbyVotes = 0
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        if not FG:IsSimBot(p.name) then
+            total = total + 1
+            if p.nextVote == "LOBBY" then
+                lobbyVotes = lobbyVotes + 1
+            elseif p.nextVote ~= "CASH" then
+                return
             end
         end
-        self:BroadcastState()
-        FG:FireCallback("STATE_UPDATED")
-        -- In Solo Sim when Host is sitting in the game, wait for YOU to click Continue or Cash Out!
-        -- When Host is Dealer-Only (e.g. Blackjack), wait for Host's click OR let Host click Continue whenever ready.
-        if self:GetMyPlayerEntry() then
-            self:CheckAutoContinueFromVotes()
+    end
+    if total == 0 or lobbyVotes == 0 then return end
+    local sid = self.state.sessionId
+    self._autoContinuePending = true
+    FG:After(0.7, function()
+        self._autoContinuePending = false
+        if self:IsAuthority() and self.state and self.state.phase == FG.PHASE.PAYOUT and self.state.sessionId == sid and not self.closingCashoutMode then
+            self:ReturnToLobby()
         end
     end)
+end
+
+-- Staggered Sim Bot betting in LOBBY: bots pick realistic horses / Battle Arena sides / balanced Tug teams and lock in, then PAUSE for YOU!
+function Games:ScheduleSimBotLobbyVotes()
+    if not FG.simMode or not self:IsAuthority() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    local sid = self.state.sessionId
+    local hasRail = self:SupportsRailBetting(self.state.game)
+    local isBattle = (self.state.game == FG.GAMES.BATTLE)
+    local isTug = (self.state.game == FG.GAMES.TUG)
+
+    -- Wave 1 (0.65s): Half the bots pick horses / Battle Arena sides and lock in so live odds visibly shift!
+    FG:After(0.65, function()
+        if not FG.simMode or not self:IsAuthority() or not self.state or self.state.phase ~= FG.PHASE.LOBBY or self.state.sessionId ~= sid then return end
+        local entry = self:GetRoundEntryCopper()
+        local curSeats = self:GetSeatPlayers(false)
+        for i = 1, #self.state.players do
+            if i % 2 == 1 then
+                local p = self.state.players[i]
+                local fundedBot = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+                if FG:IsSimBot(p.name) and p.nextVote == "" and fundedBot then
+                    if hasRail and p.role == "RAIL" and #curSeats > 1 then
+                        p.backTarget = self:PickWeightedSimRailTarget(curSeats)
+                    elseif isBattle then
+                        p.side = (math.random(1, 100) <= 55) and 1 or 2
+                    end
+                    if not isTug then
+                        p.nextVote = "CONT"
+                    end
+                end
+            end
+        end
+        self:RecalcPot()
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+    end)
+
+    -- Wave 2 (1.35s): Remaining bots place bets (with balanced Tug teams, balanced Battle sides & varied Derby horses), then PAUSE for YOU!
+    FG:After(1.35, function()
+        if not FG.simMode or not self:IsAuthority() or not self.state or self.state.phase ~= FG.PHASE.LOBBY or self.state.sessionId ~= sid then return end
+        local entry = self:GetRoundEntryCopper()
+        local curSeats = self:GetSeatPlayers(false)
+        local railCnt = #self:GetRailPlayers(false)
+
+        if isTug then
+            self:BalanceSimTugBots()
+        else
+            local b1, b2 = 0, 0
+            for i = 1, #self.state.players do
+                local p = self.state.players[i]
+                local fundedBot = (p.name == self.state.host) or ((p.bankCopper or 0) >= entry)
+                if FG:IsSimBot(p.name) and fundedBot then
+                    if isBattle and p.nextVote == "CONT" then
+                        if p.side == 2 then b2 = b2 + 1 else b1 = b1 + 1 end
+                    elseif p.nextVote == "" then
+                        if hasRail and p.role == "RAIL" and #curSeats > 1 then
+                            p.backTarget = self:PickWeightedSimRailTarget(curSeats)
+                            if railCnt >= 4 and math.random(1, 100) <= 18 then
+                                p.nextVote = "SKIP"
+                            else
+                                p.nextVote = "CONT"
+                            end
+                        elseif isBattle then
+                            if b1 == 0 then p.side = 1
+                            elseif b2 == 0 then p.side = 2
+                            else p.side = (math.random(1, 100) <= 52) and 1 or 2 end
+                            if p.side == 2 then b2 = b2 + 1 else b1 = b1 + 1 end
+                            p.nextVote = "CONT"
+                        else
+                            p.nextVote = "CONT"
+                        end
+                    end
+                end
+            end
+        end
+        self:RecalcPot()
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+        -- Only auto-start if YOU already locked in / sat out (never rushes while YOU decide!)
+        if self:GetMyPlayerEntry() then
+            self:CheckAutoStartFromLobbyVotes()
+        end
+    end)
+end
+
+-- Backwards-compatible aliases
+function Games:CheckAutoContinueFromVotes()
+    if self.state and self.state.phase == FG.PHASE.LOBBY then
+        self:CheckAutoStartFromLobbyVotes()
+    end
+end
+
+function Games:ScheduleSimBotVotes()
+    if self.state and self.state.phase == FG.PHASE.LOBBY then
+        self:ScheduleSimBotLobbyVotes()
+    end
 end
 
 function Games:GetPaidPlayers()
@@ -1909,6 +2382,14 @@ function Games:CanStartOrContinue(isContinue)
         if c1 == 0 or c2 == 0 then
             return false, "Battle Arena needs at least 1 funded player on each champion's side!", #ready, minP
         end
+    elseif self.state.game == FG.GAMES.TUG then
+        local c1, c2 = 0, 0
+        for i = 1, #ready do
+            if ready[i].side == 2 then c2 = c2 + 1 else c1 = c1 + 1 end
+        end
+        if c1 == 0 or c2 == 0 or c1 ~= c2 then
+            return false, string.format("Teams must be even (%d vs %d) — switch sides, join, or sit out!", c1, c2), #ready, minP
+        end
     end
     local liq = self:GetHostLiquidityStatus()
     if not liq.canCover then
@@ -1930,11 +2411,11 @@ function Games:RequestJoin()
         FG:PrintError("You must be in a Party or Raid to join.")
         return
     end
-    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.LOBBY then
-        FG:PrintError("No open lobby to join right now.")
+    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then
+        FG:PrintError("Wait for the current round to finish before joining.")
         return
     end
-    if self:IsHost() then
+    if self:IsAuthority() then
         self:HandlePlayerJoin(FG:GetMyFullName())
     else
         FG.Comm:Send("JOIN", "")
@@ -1943,7 +2424,7 @@ end
 
 function Games:RequestLeave()
     if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.LOBBY then return end
-    if self:IsHost() then
+    if self:IsAuthority() then
         self:HandlePlayerLeave(FG:GetMyFullName())
     else
         FG.Comm:Send("LEAVE", "")
@@ -1952,8 +2433,8 @@ end
 
 function Games:RequestPickSide(side)
     if side ~= 1 and side ~= 2 then return end
-    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
-    if self:IsHost() then
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    if self:IsAuthority() then
         self:HandlePickSide(FG:GetMyFullName(), side)
     else
         FG.Comm:Send("SIDE", tostring(side))
@@ -1961,17 +2442,26 @@ function Games:RequestPickSide(side)
 end
 
 function Games:HandlePickSide(sender, side)
-    if not self:IsHost() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.LOBBY then return end
     if side ~= 1 and side ~= 2 then return end
-    local p = self:GetPlayerEntry(sender)
+    local norm = FG:NormalizeName(sender)
+    local p = self:GetPlayerEntry(norm)
+    if not p then
+        p = self:AddPlayerInternal(norm)
+        if p then p.nextVote = "" end
+    end
     if not p then return end
     p.side = side
+    if p.nextVote == "SKIP" then p.nextVote = "" end
+    self:RefreshPlayerBanks()
+    self:BalanceSimTugBots()
+    self:RecalcPot()
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
 end
 
 function Games:RerollBattleMatchup()
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.LOBBY then return end
     local cur = self.state.battleMatchup or 1
     self.state.battleMatchup = (cur % #self.BATTLE_MATCHUPS) + 1
     FG:SaveSetting("battleMatchup", self.state.battleMatchup)
@@ -1986,7 +2476,7 @@ function Games:RequestSetMount(mountId, mountName)
     FG:SaveSetting("raceMountId", mid)
     FG:SaveSetting("raceMountName", mname)
     local payload = tostring(mid) .. "|" .. FG:EscapeField(mname)
-    if self:IsHost() then
+    if self:IsAuthority() then
         self:HandleSetMount(FG:GetMyFullName(), payload)
     else
         FG.Comm:Send("RACE_CFG", payload)
@@ -1994,7 +2484,7 @@ function Games:RequestSetMount(mountId, mountName)
 end
 
 function Games:HandleSetMount(sender, payload)
-    if not self:IsHost() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:IsAuthority() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
     local p = self:GetPlayerEntry(sender)
     if not p then return end
     local parts = FG:Split(tostring(payload or ""), "|")
@@ -2006,11 +2496,24 @@ function Games:HandleSetMount(sender, payload)
     FG:FireCallback("STATE_UPDATED")
 end
 
+-- True when a Rail Bettor can switch their LIVE bet immediately (Lobby, or Hold'em Pre-Flop before the Flop is dealt!)
+-- PAYOUT is a pure read-only results screen — switching bets always happens cleanly back in LOBBY!
+function Games:CanLiveSwitchRailPick()
+    if not self.state or not self:SupportsRailBetting(self.state.game) then return false end
+    if self.state.phase == FG.PHASE.LOBBY then
+        return true
+    end
+    if self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.POKER then
+        return (self.state.poker and self.state.poker.street == "PREFLOP") and true or false
+    end
+    return false
+end
+
 function Games:RequestSetRailTarget(targetName)
-    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:HasActiveSession() or self.state.phase == FG.PHASE.IDLE or self.state.phase == FG.PHASE.PAYOUT then return end
     if not self:SupportsRailBetting(self.state.game) then return end
     local payload = "TARGET|" .. FG:EscapeField(FG:NormalizeName(targetName) or "")
-    if self:IsHost() then
+    if self:IsAuthority() then
         self:HandleRailMessage(FG:GetMyFullName(), payload)
     else
         FG.Comm:Send("RAIL", payload)
@@ -2018,10 +2521,10 @@ function Games:RequestSetRailTarget(targetName)
 end
 
 function Games:RequestToggleRole(wantRail)
-    if not self:HasActiveSession() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:HasActiveSession() or self.state.phase ~= FG.PHASE.LOBBY then return end
     if not self:SupportsRailBetting(self.state.game) then return end
     local payload = wantRail and "TO_RAIL" or "TO_SEAT"
-    if self:IsHost() then
+    if self:IsAuthority() then
         self:HandleRailMessage(FG:GetMyFullName(), payload)
     else
         FG.Comm:Send("RAIL", payload)
@@ -2029,24 +2532,56 @@ function Games:RequestToggleRole(wantRail)
 end
 
 function Games:HandleRailMessage(sender, payload)
-    if not self:IsHost() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
+    if not self:IsAuthority() or self.state.phase == FG.PHASE.IDLE or self.state.phase == FG.PHASE.PAYOUT then return end
     if not self:SupportsRailBetting(self.state.game) then return end
-    local p = self:GetPlayerEntry(sender)
-    if not p then return end
-
+    local norm = FG:NormalizeName(sender)
+    local p = self:GetPlayerEntry(norm)
     local parts = FG:Split(tostring(payload or ""), "|")
     local cmd = parts[1]
+
+    -- Allow a spectator clicking a horse/seat card in LOBBY or PAYOUT to auto-join directly as a Side Bettor!
+    if not p then
+        if cmd == "TARGET" and (self.state.phase == FG.PHASE.LOBBY or self.state.phase == FG.PHASE.PAYOUT) then
+            if norm == self.state.host and not self:IsHostSeatedGame(self.state.game) then return end
+            p = self:AddPlayerInternal(norm)
+            if p then
+                p.role = "RAIL"
+                p.nextVote = ""
+                for i = #(self.state.spectators or {}), 1, -1 do
+                    if self.state.spectators[i] == norm then table.remove(self.state.spectators, i) end
+                end
+            end
+        elseif cmd == "TARGET" and self.state.phase == FG.PHASE.PLAYING then
+            local tgtName = FG:UnescapeField(parts[2] or "")
+            local tgt = self:GetPlayerEntry(tgtName)
+            if tgt and tgt.role ~= "RAIL" then
+                self._pendingRailTarget = self._pendingRailTarget or {}
+                self._pendingRailTarget[norm] = tgt.name
+                FG:Print(FG.COLORS.BLUE .. "Queued side bet on " .. FG:ShortName(tgt.name) .. " for the next round!|r")
+            end
+            return
+        else
+            return
+        end
+    end
+    if not p then return end
+
     if cmd == "TO_RAIL" then
+        if self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT then return end
         local seats = self:GetSeatPlayers(false)
         if #seats <= 1 then return end -- Keep at least 1 active seat!
         p.role = "RAIL"
+        p.nextBackTarget = ""
         self:NormalizeSeatAndRailRoles(false)
     elseif cmd == "TO_SEAT" then
+        if self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT then return end
         local maxS = self:GetMaxActiveSeats(self.state.game)
         local seats = self:GetSeatPlayers(false)
         if #seats < maxS then
             p.role = "SEAT"
             p.backTarget = ""
+            p.nextBackTarget = ""
+            if p.nextVote == "SKIP" then p.nextVote = "" end
             self:NormalizeSeatAndRailRoles(false)
         else
             FG:Print(FG.COLORS.ORANGE .. "All " .. maxS .. " active seats are full — " .. FG:ShortName(p.name) .. " stays on Rail Betting.|r")
@@ -2054,88 +2589,160 @@ function Games:HandleRailMessage(sender, payload)
     elseif cmd == "TARGET" then
         local tgtName = FG:UnescapeField(parts[2] or "")
         local tgt = self:GetPlayerEntry(tgtName)
-        if tgt and tgt.role ~= "RAIL" then
-            p.role = "RAIL"
-            p.backTarget = tgt.name
+        if not tgt or tgt.role == "RAIL" then return end
+
+        if self:CanLiveSwitchRailPick() then
+            -- In Hold'em Pre-Flop, only allow live switch onto an active (non-folded) player while on the Rail
+            if self.state.phase == FG.PHASE.PLAYING then
+                if p.role ~= "RAIL" or tgt.status == "FOLD" then return end
+                p.backTarget = tgt.name
+                p.nextBackTarget = ""
+                p.resultText = "Rail: " .. FG:ShortName(tgt.name)
+            else
+                p.role = "RAIL"
+                p.backTarget = tgt.name
+                p.nextBackTarget = ""
+                -- Clicking a horse/seat while sitting out brings you right back into betting!
+                if p.nextVote == "SKIP" then p.nextVote = "" end
+            end
+        elseif self.state.phase == FG.PHASE.PLAYING and p.role == "RAIL" then
+            -- Mid-round after lock-in: queue the pick cleanly for the next round!
+            p.nextBackTarget = (tgt.name == p.backTarget) and "" or tgt.name
+        else
+            return
         end
     else
         return
     end
+    self:RefreshPlayerBanks()
     self:RecalcPot()
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
 end
 
--- Settles the separate PvP Rail Side-Pot for Hold'em & Deathroll (winnerSet = { [fullName] = true })
-function Games:SettlePvpRailSidePot(winnerSet)
+-- Settles Texas Hold'em Main Pot + Side Bettors with exact copper conservation:
+-- When Side Bettors pick a winner, 20% of the Main Pot flows into the Side-Bet Pool (so even 1 lone side bettor wins big!).
+-- When NO Side Bettor picks a winner, the Hold'em winner(s) sweep the losing side bets as a bonus!
+function Games:SettleHoldemPools(mainWinners, winSet, mainPot, wonByFold, evals)
     local railBettors = {}
+    local railWinners = {}
     local railPot = 0
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         if p.role == "RAIL" then
             table.insert(railBettors, p)
             railPot = railPot + (p.bet or 0)
-        end
-    end
-    if #railBettors == 0 then return "" end
-
-    local railWinners = {}
-    for i = 1, #railBettors do
-        local rp = railBettors[i]
-        if rp.backTarget and winnerSet[rp.backTarget] then
-            table.insert(railWinners, rp)
+            if p.backTarget and winSet[p.backTarget] then
+                table.insert(railWinners, p)
+            end
         end
     end
 
-    if #railWinners == 0 then
-        -- Nobody on the rail picked a winner -> refund all rail bettors cleanly!
-        for i = 1, #railBettors do
-            local rp = railBettors[i]
-            rp.net = 0
-            rp.status = "DONE"
-            rp.resultText = "Rail Push (Refunded)"
+    local sideBonus = (#railWinners > 0) and math.floor(mainPot * 0.20) or 0
+    local seatPool = (#railBettors > 0 and #railWinners == 0) and (mainPot + railPot) or (mainPot - sideBonus)
+    local sidePool = (#railWinners > 0) and (railPot + sideBonus) or 0
+
+    local _, seatShare, seatRem, seatRake = self:ComputePvpDistribution(seatPool, #mainWinners)
+    local sideShare, sideRem, sideRake = 0, 0, 0
+    if #railWinners > 0 then
+        _, sideShare, sideRem, sideRake = self:ComputePvpDistribution(sidePool, #railWinners)
+    end
+    self.state.rakeCopper = seatRake + sideRake
+
+    local winNames = {}
+    local winLabel = ""
+    local firstSeat = false
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" then
+            if winSet[p.name] then
+                local extra = (not firstSeat) and seatRem or 0
+                firstSeat = true
+                p.net = (seatShare + extra) - p.bet
+                p.status = "DONE"
+                if wonByFold then
+                    p.resultText = "WIN (Opponents Folded)"
+                else
+                    local ev = evals and evals[i]
+                    p.resultText = ((#mainWinners > 1) and "TIE: " or "WIN: ") .. (ev and ev.label or "Best Hand")
+                    winLabel = ev and ev.label or winLabel
+                end
+                table.insert(winNames, FG:ShortName(p.name))
+            elseif p.status == "FOLD" then
+                p.net = -p.bet
+                p.resultText = "Folded"
+            else
+                local ev = evals and evals[i]
+                p.net = -p.bet
+                p.status = "OUT"
+                p.resultText = ev and ev.label or "Lost"
+            end
         end
-        return " | Rail pot refunded (no winning picks)"
     end
 
-    local _, share, rem, rake = self:ComputePvpDistribution(railPot, #railWinners)
-    self.state.rakeCopper = (self.state.rakeCopper or 0) + rake
-    local firstGiven = false
-    for i = 1, #railBettors do
-        local rp = railBettors[i]
-        local tgtShort = FG:ShortName(rp.backTarget or "?")
-        if rp.backTarget and winnerSet[rp.backTarget] then
-            local extra = (not firstGiven) and rem or 0
-            firstGiven = true
-            rp.net = (share + extra) - rp.bet
-            rp.status = "DONE"
-            rp.resultText = "RAIL WIN! (" .. tgtShort .. ")"
+    local railNote = ""
+    if #railBettors > 0 then
+        if #railWinners > 0 then
+            local firstRail = false
+            for i = 1, #railBettors do
+                local rp = railBettors[i]
+                local tgtShort = FG:ShortName(rp.backTarget or "?")
+                if rp.backTarget and winSet[rp.backTarget] then
+                    local extra = (not firstRail) and sideRem or 0
+                    firstRail = true
+                    rp.net = (sideShare + extra) - rp.bet
+                    rp.status = "DONE"
+                    rp.resultText = "SIDE BET WIN! (" .. tgtShort .. ")"
+                else
+                    rp.net = -rp.bet
+                    rp.status = "OUT"
+                    rp.resultText = "Side bet lost (" .. tgtShort .. ")"
+                end
+            end
+            railNote = string.format(" | Side Bets: %d backer(s) split %s (incl. 20%% pot bonus)", #railWinners, FG:FormatMoneyPlain(sidePool - sideRake))
         else
-            rp.net = -rp.bet
-            rp.status = "OUT"
-            rp.resultText = "Rail loss (" .. tgtShort .. ")"
+            for i = 1, #railBettors do
+                local rp = railBettors[i]
+                rp.net = -rp.bet
+                rp.status = "OUT"
+                rp.resultText = "Side bet lost (" .. FG:ShortName(rp.backTarget or "?") .. ")"
+            end
+            railNote = string.format(" | Winner swept %s in losing side bets!", FG:FormatMoneyPlain(railPot))
         end
     end
-    return string.format(" | Rail: %d backer(s) split %s", #railWinners, FG:FormatMoneyPlain(railPot - rake))
+
+    return winNames, winLabel, seatPool - seatRake, seatRake + sideRake, railNote
 end
 
 function Games:HandlePlayerJoin(sender)
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    if not self:IsAuthority() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
     local norm = FG:NormalizeName(sender)
     if norm == self.state.host and not self:IsHostSeatedGame(self.state.game) then
         FG:Print("You are the Dealer/House in this mode.")
         return
     end
     if not self:GetPlayerEntry(norm) then
-        self:AddPlayerInternal(norm)
+        local p = self:AddPlayerInternal(norm)
+        if p then
+            p.nextVote = ""
+            if self.state.phase == FG.PHASE.PAYOUT then
+                p.status = "NEXT"
+                p.resultText = "Joined"
+                p.payoutPaid = true
+            end
+        end
+        for i = #(self.state.spectators or {}), 1, -1 do
+            if self.state.spectators[i] == norm then table.remove(self.state.spectators, i) end
+        end
         self:RefreshPlayerBanks()
+        self:RecalcPot()
         self:BroadcastState()
         FG:FireCallback("STATE_UPDATED")
     end
 end
 
 function Games:HandlePlayerLeave(sender)
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.LOBBY then return end
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.LOBBY then return end
     local norm = FG:NormalizeName(sender)
     local _, idx = self:GetPlayerEntry(norm)
     if idx then
@@ -2212,18 +2819,6 @@ function Games:LaunchPlayingRound(isContinue)
 
     if isContinue then
         self.state.sessionId = math.floor((time and time() or 1000) * 100 + math.random(10, 99))
-        -- Randomize fresh 3D Battle Arena fighters automatically on every Continue!
-        if self.state.game == FG.GAMES.BATTLE and #self.BATTLE_MATCHUPS > 1 then
-            local prevM = self.state.battleMatchup or 1
-            local nextM = prevM
-            local tries = 0
-            while nextM == prevM and tries < 8 do
-                nextM = math.random(1, #self.BATTLE_MATCHUPS)
-                tries = tries + 1
-            end
-            self.state.battleMatchup = nextM
-            FG:SaveSetting("battleMatchup", nextM)
-        end
     end
 
     local entry = self:GetRoundEntryCopper()
@@ -2231,17 +2826,19 @@ function Games:LaunchPlayingRound(isContinue)
     local gameShort = (info and info.short) or self.state.game
     local entryNote = (self.state.game == FG.GAMES.POKER) and "Hold'em ante" or (gameShort .. " buy-in")
 
-    -- Move unfunded seats to Spectators (their partial Bank gold stays 100% preserved in Ledger!)
+    -- Move unfunded / sitting-out / cashing-out seats to Spectators (their Bank gold stays 100% preserved in Ledger!)
+    -- Track sitting-out players so they automatically rejoin the betting prompt right after the round ends!
     local prevSpecs = self.state.spectators or {}
     local active = {}
     local specs = {}
     local seenSpec = {}
+    self._sittingOutNext = {}
 
     for i = 1, #self.state.players do
         local p = self.state.players[i]
         local isHostSelf = (p.name == self.state.host)
         local curBank = isHostSelf and ((GetMoney and GetMoney()) or 0) or FG.Ledger:GetBankBalance(p.name)
-        if p.nextVote ~= "CASH" and (isHostSelf or curBank >= entry) then
+        if p.nextVote ~= "CASH" and p.nextVote ~= "SKIP" and (isHostSelf or curBank >= entry) then
             -- Debit round entry (buy-in or Hold'em ante) directly from Table Bank!
             if not isHostSelf then
                 p.bankCopper = FG.Ledger:AdjustBank(p.name, -entry, "BET", self.state.sessionId, entryNote)
@@ -2268,6 +2865,10 @@ function Games:LaunchPlayingRound(isContinue)
             p.acted = false
             table.insert(active, p)
         else
+            if p.nextVote == "SKIP" or (p.nextVote ~= "CASH" and not isHostSelf) then
+                -- Remember sat-out or temporarily short players so they're invited back to place bets next round!
+                self._sittingOutNext[p.name] = { role = p.role, backTarget = p.backTarget }
+            end
             if not seenSpec[p.name] then
                 seenSpec[p.name] = true
                 table.insert(specs, p.name)
@@ -2293,7 +2894,9 @@ function Games:LaunchPlayingRound(isContinue)
     self.state.rakeCopper = 0
     self.state.battle = nil
     self.state.race = nil
+    self.state.tug = nil
     self.state.deathrollLast = nil
+    self:StopTugTimers()
     self._deck = {}
     self._pokerDiscards = {}
     self._myPrivatePokerHand = nil
@@ -2314,6 +2917,8 @@ function Games:LaunchPlayingRound(isContinue)
         self:StartBattle()
     elseif self.state.game == FG.GAMES.RACE then
         self:StartRace()
+    elseif self.state.game == FG.GAMES.TUG then
+        self:StartTugOfWar()
     end
 
     self:BroadcastState()
@@ -2326,18 +2931,20 @@ function Games:LaunchPlayingRound(isContinue)
         FG:FireCallback("BATTLE_STARTED", self.state.battle)
     elseif self.state.game == FG.GAMES.RACE then
         FG:FireCallback("RACE_STARTED", self.state.race)
+    elseif self.state.game == FG.GAMES.TUG then
+        FG:FireCallback("TUG_STARTED", self.state.tug)
     elseif FG.simMode then
         self:ScheduleSimBotTurn()
     end
 end
 
 function Games:StartGame()
-    if not self:IsHost() then return end
+    if not self:IsAuthority() then return end
     self:LaunchPlayingRound(false)
 end
 
 function Games:ContinueNextRound()
-    if not self:IsHost() then return end
+    if not self:IsAuthority() then return end
     self:LaunchPlayingRound(true)
 end
 
@@ -2444,7 +3051,7 @@ function Games:FinishBlackjackDealer()
 
     local rules = self:GetBlackjackRules()
     local function StepDealerDraw()
-        if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
+        if not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
             return
         end
         local dTotal, dSoft, dBJ = self:ScoreBlackjackHand(self.state.dealer.cards)
@@ -2576,7 +3183,7 @@ function Games:PerformMyRoll()
 end
 
 function Games:OnSystemChatRoll(msg)
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.PLAYING then return end
     if self.state.game ~= FG.GAMES.DICE and self.state.game ~= FG.GAMES.DEATHROLL then return end
     if issecretvalue and issecretvalue(msg) then return end
 
@@ -2611,29 +3218,44 @@ function Games:OnSystemChatRoll(msg)
 
     local rNorm  = (FG:NormalizeName(roller) or ""):lower()
     local rShort = (FG:ShortName(roller) or ""):lower()
-    local rFirst = (roller:match("^([^%s%-]+)") or ""):lower()
-    local rLast  = (roller:match("([^%s%-]+)$") or ""):lower()
+    local rFirst = (FG:FirstName(roller) or ""):lower()
 
-    local function MatchesPlayer(targetPlayer)
+    -- 2-pass matching for WoW Forever "First Last" names:
+    -- Pass 1: exact normalized full/short name ("John Smith" matches "John Smith", never "John Doe")
+    -- Pass 2: first-name fallback ONLY if server /roll omitted surname (e.g. "John rolls 500" for "John Smith")
+    local function MatchesExact(targetPlayer)
         if not targetPlayer then return false end
         local cNorm  = (targetPlayer.name or ""):lower()
         local cShort = (FG:ShortName(targetPlayer.name) or ""):lower()
-        return (rNorm ~= "" and rNorm == cNorm)
-            or (rShort ~= "" and rShort == cShort)
-            or (rFirst ~= "" and rFirst == cShort)
-            or (rLast ~= "" and rLast == cShort)
+        return (rNorm ~= "" and rNorm == cNorm) or (rShort ~= "" and rShort == cShort)
+    end
+
+    local function MatchesFirstNameFallback(targetPlayer)
+        if not targetPlayer then return false end
+        local cShort = (FG:ShortName(targetPlayer.name) or ""):lower()
+        local cFirst = (FG:FirstName(targetPlayer.name) or ""):lower()
+        return (rShort ~= "" and rShort == cFirst) or (rFirst ~= "" and rFirst == cShort) or (rFirst ~= "" and rFirst == cFirst)
     end
 
     local expectedMax = (self.state.game == FG.GAMES.DEATHROLL) and math.max(1, self.state.deathrollMax or 1000) or 1000
 
     if self.state.game == FG.GAMES.DICE then
-        -- 40-Man Simultaneous Open High Roll: match ANY unrolled active player!
+        -- 40-Man Simultaneous Open High Roll: Pass 1 exact match, Pass 2 first-name fallback!
         local matchedP, matchedIdx
         for i = 1, #self.state.players do
             local cand = self.state.players[i]
-            if cand.status == "PLAYING" and cand.roll == nil and MatchesPlayer(cand) then
+            if cand.status == "PLAYING" and cand.roll == nil and MatchesExact(cand) then
                 matchedP, matchedIdx = cand, i
                 break
+            end
+        end
+        if not matchedP then
+            for i = 1, #self.state.players do
+                local cand = self.state.players[i]
+                if cand.status == "PLAYING" and cand.roll == nil and MatchesFirstNameFallback(cand) then
+                    matchedP, matchedIdx = cand, i
+                    break
+                end
             end
         end
         if not matchedP then return end
@@ -2644,7 +3266,7 @@ function Games:OnSystemChatRoll(msg)
         self:ApplyDiceRoll(matchedP, matchedIdx, rollVal)
     elseif self.state.game == FG.GAMES.DEATHROLL then
         local cur = self:GetCurrentTurnPlayer()
-        if not cur or cur.role == "RAIL" or not MatchesPlayer(cur) then return end
+        if not cur or cur.role == "RAIL" or (not MatchesExact(cur) and not MatchesFirstNameFallback(cur)) then return end
         if minVal ~= 1 or maxVal ~= expectedMax then
             FG:Print(FG.COLORS.ORANGE .. "Ignored roll (" .. minVal .. "-" .. maxVal .. ") — need /roll 1-" .. expectedMax .. "!|r")
             return
@@ -2679,7 +3301,7 @@ function Games:ApplyDiceRoll(p, idx, rollVal)
     if remaining == 0 then
         local sid = self.state.sessionId
         FG:After(1.10, function()
-            if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
+            if not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
             self:CheckDiceComplete()
             self:BroadcastState()
             FG:FireCallback("STATE_UPDATED")
@@ -2785,7 +3407,7 @@ function Games:ApplyDeathrollRoll(p, idx, rolled)
 
     local sid = self.state.sessionId
     FG:After(1.25, function()
-        if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
+        if not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
         if rolled == 1 then
             self:EliminateDeathrollPlayer(p, idx)
         else
@@ -2824,15 +3446,39 @@ function Games:EliminateDeathrollPlayer(loserPlayer, loserIdx)
     end
 
     if (self.state.deathrollMode == "SUDDEN" and #survivors >= 1) or (#survivors <= 1) then
+        -- Unified Tote Pool: winning survivor(s) AND any Side Bettors backing a survivor split the full pot!
+        local allWinners = {}
+        local sideWinCount = 0
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            if (p.role ~= "RAIL" and p.status ~= "OUT") or (p.role == "RAIL" and p.backTarget and winnerSet[p.backTarget]) then
+                table.insert(allWinners, p)
+                if p.role == "RAIL" then sideWinCount = sideWinCount + 1 end
+            end
+        end
+
         local pot = self.state.potCopper
-        local _, share, rem, rake = self:ComputePvpDistribution(pot, #survivors)
+        local _, share, rem, rake = self:ComputePvpDistribution(pot, #allWinners)
         self.state.rakeCopper = rake
         local survNames = {}
         local firstGiven = false
 
         for i = 1, #self.state.players do
             local p = self.state.players[i]
-            if p.role ~= "RAIL" then
+            if p.role == "RAIL" then
+                local tgtShort = FG:ShortName(p.backTarget or "?")
+                if p.backTarget and winnerSet[p.backTarget] then
+                    local extra = (not firstGiven) and rem or 0
+                    firstGiven = true
+                    p.net = (share + extra) - p.bet
+                    p.status = "DONE"
+                    p.resultText = "SIDE BET WIN! (" .. tgtShort .. ")"
+                else
+                    p.net = -p.bet
+                    p.status = "OUT"
+                    p.resultText = "Side bet lost (" .. tgtShort .. ")"
+                end
+            else
                 if p.status ~= "OUT" then
                     local extra = (not firstGiven) and rem or 0
                     firstGiven = true
@@ -2845,15 +3491,15 @@ function Games:EliminateDeathrollPlayer(loserPlayer, loserIdx)
                 end
             end
         end
-        local railNote = self:SettlePvpRailSidePot(winnerSet)
         self.state.deathrollMax = 1
         self.state.turnIndex = 0
+        local sideNote = (sideWinCount > 0) and (" (+" .. sideWinCount .. " side bettor" .. (sideWinCount == 1 and "" or "s") .. " split)") or ""
         local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
         local headline
         if #survivors > 1 then
-            headline = string.format("%s rolled 1 (Sudden Death)! %s split %s%s!%s", FG:ShortName(loserPlayer.name), table.concat(survNames, " & "), FG:FormatMoneyPlain(pot - rake), rakeNote, railNote)
+            headline = string.format("%s rolled 1 (Sudden Death)! %s split %s%s%s!", FG:ShortName(loserPlayer.name), table.concat(survNames, " & "), FG:FormatMoneyPlain(pot - rake), sideNote, rakeNote)
         else
-            headline = string.format("%s is LAST MAN STANDING and wins %s%s!%s", survNames[1] or "?", FG:FormatMoneyPlain(pot - rake), rakeNote, railNote)
+            headline = string.format("%s is LAST MAN STANDING for %s%s%s!", survNames[1] or "?", FG:FormatMoneyPlain(pot - rake), sideNote, rakeNote)
         end
         self:FinalizeRound(headline)
     else
@@ -2981,7 +3627,7 @@ function Games:StartBattle()
     local sid = self.state.sessionId
     local koSec = math.max(3.0, 0.55 + #steps * 1.75 + 0.95)
     FG:After(koSec, function()
-        if self:IsHost() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.BATTLE then
+        if self:IsAuthority() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.BATTLE then
             self:FinishBattle()
             self:BroadcastState()
             FG:FireCallback("STATE_UPDATED")
@@ -3121,7 +3767,7 @@ function Games:StartRace()
     local sid = self.state.sessionId
     local raceSec = math.max(3.5, 0.70 + totalTicks * 0.62 + 0.90)
     FG:After(raceSec, function()
-        if self:IsHost() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.RACE then
+        if self:IsAuthority() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.RACE then
             self:FinishRace()
             self:BroadcastState()
             FG:FireCallback("STATE_UPDATED")
@@ -3208,6 +3854,422 @@ function Games:FinishRace()
 end
 
 ---------------------------------------------------------------------
+-- Game 7: 3D Raid Tug of War (Even Teams · Spam Alternating A & D!)
+---------------------------------------------------------------------
+function Games:StopTugTimers()
+    if self._tugTicker and self._tugTicker.Cancel then
+        self._tugTicker:Cancel()
+    end
+    self._tugTicker = nil
+    if self._tugFlushTicker and self._tugFlushTicker.Cancel then
+        self._tugFlushTicker:Cancel()
+    end
+    self._tugFlushTicker = nil
+    self._tugUnsentPulls = 0
+    self._tugPendingDelta1 = 0
+    self._tugPendingDelta2 = 0
+    self._tugLastKeyTime = 0
+    self._tugNextKey = nil
+    self._tugPullTimes = {}
+end
+
+function Games:GetTugTeams(onlyReady)
+    local t1, t2 = {}, {}
+    local list = onlyReady and self:GetReadyPlayers() or (self.state and self.state.players or {})
+    for i = 1, #list do
+        local p = list[i]
+        local target = (p.side == 2) and t2 or t1
+        if FG:IsMe(p.name) then
+            table.insert(target, 1, p) -- Always put YOU at the front/anchor spot of your team!
+        else
+            table.insert(target, p)
+        end
+    end
+    return t1, t2
+end
+
+function Games:GetMyTugPullRate()
+    local now = GetTime and GetTime() or 0
+    local arr = self._tugPullTimes or {}
+    local kept = {}
+    for i = 1, #arr do
+        if (now - arr[i]) <= 1.2 then
+            table.insert(kept, arr[i])
+        end
+    end
+    self._tugPullTimes = kept
+    return #kept / 1.2
+end
+
+function Games:StartTugOfWar()
+    self:StopTugTimers()
+    local t1, t2 = self:GetTugTeams(false)
+    local teamSize = math.max(1, math.min(#t1, #t2))
+    self._tugPullsByPlayer = {}
+    self._tugMyPulls = 0
+    self._tugPendingDelta1 = 0
+    self._tugPendingDelta2 = 0
+    self._tugUnsentPulls = 0
+    self._tugNextKey = nil
+    self._tugPullTimes = {}
+
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        p.status = "PLAYING"
+        p.tugPulls = 0
+        p.tugPps = 0
+        p.mult = 0
+        p.resultText = (p.side == 2) and "Team Azure" or "Team Crimson"
+        self._tugPullsByPlayer[p.name] = 0
+    end
+
+    self.state.tug = {
+        phase = "COUNTDOWN",
+        countdown = 3,
+        ropePos = 0, -- -100 = Team Crimson wins, +100 = Team Azure wins
+        p1 = 0,
+        p2 = 0,
+        elapsed = 0,
+        maxTime = 20,
+        winnerSide = 0,
+        mvpName = "",
+        mvpPulls = 0,
+        teamSize = teamSize,
+    }
+
+    local sid = self.state.sessionId
+    FG:PlaySound("TUG_TICK")
+
+    -- Start 3-2-1-GO countdown!
+    local function StepCountdown(sec)
+        if not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING or not self.state.tug then
+            return
+        end
+        if sec > 0 then
+            self.state.tug.phase = "COUNTDOWN"
+            self.state.tug.countdown = sec
+            FG:PlaySound("TUG_TICK")
+            self:BroadcastTugSync()
+            FG:FireCallback("TUG_TICK", self.state.tug)
+            FG:After(0.95, function() StepCountdown(sec - 1) end)
+        else
+            self.state.tug.phase = "PULLING"
+            self.state.tug.countdown = 0
+            self.state.tug.elapsed = 0
+            FG:PlaySound("TUG_GO")
+            self:BroadcastTugSync()
+            FG:FireCallback("TUG_TICK", self.state.tug)
+            self:StartTugPhysicsLoop(sid)
+        end
+    end
+
+    FG:After(0.95, function() StepCountdown(2) end)
+end
+
+function Games:BroadcastTugSync()
+    if not self:IsAuthority() or not self.state or not self.state.tug then return end
+    local tg = self.state.tug
+    local pCounts = {}
+    for i = 1, #(self.state.players or {}) do
+        local p = self.state.players[i]
+        pCounts[i] = tostring(p.tugPulls or 0)
+    end
+    local payload = string.format("%s|%s|%d|%.1f|%d|%d|%.1f|%s",
+        tostring(self.state.sessionId or 0),
+        tg.phase or "PULLING",
+        tg.countdown or 0,
+        tg.ropePos or 0,
+        tg.p1 or 0,
+        tg.p2 or 0,
+        tg.elapsed or 0,
+        table.concat(pCounts, ","))
+    if not FG.simMode then
+        FG.Comm:Send("TUG_SYNC", payload)
+    end
+end
+
+function Games:OnReceiveTugSync(sender, payload)
+    if self:IsAuthority() then return end
+    if not self.state or not self.state.host or FG:NormalizeName(sender) ~= self.state.host then return end
+    if self.state.game ~= FG.GAMES.TUG or self.state.phase ~= FG.PHASE.PLAYING then return end
+    local parts = FG:Split(tostring(payload or ""), "|")
+    if #parts < 7 then return end
+    local sid = tonumber(parts[1]) or 0
+    if sid ~= (self.state.sessionId or 0) then return end
+
+    local prevPhase = self.state.tug and self.state.tug.phase
+    local prevCd = self.state.tug and self.state.tug.countdown
+    self.state.tug = self.state.tug or {}
+    local tg = self.state.tug
+    tg.phase = parts[2]
+    tg.countdown = tonumber(parts[3]) or 0
+    tg.ropePos = tonumber(parts[4]) or 0
+    tg.p1 = tonumber(parts[5]) or 0
+    tg.p2 = tonumber(parts[6]) or 0
+    tg.elapsed = tonumber(parts[7]) or 0
+    tg.maxTime = tg.maxTime or 20
+
+    if parts[8] and parts[8] ~= "" then
+        local dur = math.max(0.3, tg.elapsed or 0.3)
+        local pVals = FG:Split(parts[8], ",")
+        for i = 1, #(self.state.players or {}) do
+            local p = self.state.players[i]
+            local cnt = tonumber(pVals[i]) or 0
+            p.tugPulls = cnt
+            p.tugPps = (tg.phase == "PULLING" and tg.elapsed and tg.elapsed > 0) and (cnt / dur) or 0
+            p.mult = math.floor((p.tugPps or 0) * 10 + 0.5) / 10
+        end
+    end
+
+    if tg.phase == "COUNTDOWN" and tg.countdown ~= prevCd then
+        FG:PlaySound("TUG_TICK")
+    elseif tg.phase == "PULLING" and prevPhase ~= "PULLING" then
+        FG:PlaySound("TUG_GO")
+        self._tugNextKey = nil
+        self._tugMyPulls = 0
+        self._tugPullTimes = {}
+        self:EnsureTugFlushTicker()
+    end
+    FG:FireCallback("TUG_TICK", tg)
+end
+
+function Games:EnsureTugFlushTicker()
+    if self._tugFlushTicker then return end
+    local sid = self.state and self.state.sessionId or 0
+    self._tugFlushTicker = FG:NewTicker(0.20, function()
+        if not self.state or self.state.phase ~= FG.PHASE.PLAYING or self.state.game ~= FG.GAMES.TUG or self.state.sessionId ~= sid then
+            if self._tugFlushTicker and self._tugFlushTicker.Cancel then self._tugFlushTicker:Cancel() end
+            self._tugFlushTicker = nil
+            return
+        end
+        local cnt = self._tugUnsentPulls or 0
+        if cnt > 0 then
+            self._tugUnsentPulls = 0
+            if self:IsAuthority() then
+                self:HandleTugPull(FG:GetMyFullName(), cnt)
+            else
+                FG.Comm:Send("TUG_PULL", tostring(cnt))
+            end
+        end
+    end)
+end
+
+-- Called by local keyboard (A / D) or clickable [A] / [D] buttons during PULLING phase!
+function Games:RecordLocalTugPull(key)
+    local k = tostring(key or ""):upper()
+    if k ~= "A" and k ~= "D" then return false end
+    local st = self.state
+    if not st or st.game ~= FG.GAMES.TUG or st.phase ~= FG.PHASE.PLAYING or not st.tug then return false end
+    if st.tug.phase ~= "PULLING" then return false end
+    local me = self:GetMyPlayerEntry()
+    if not me then return false end
+
+    -- Strict alternating A <-> D check (first press can be either A or D!)
+    if self._tugNextKey and self._tugNextKey ~= k then
+        return false
+    end
+
+    -- Anti-macro rate guard (~15.3 pulls/sec max human burst)
+    local now = GetTime and GetTime() or 0
+    if self._tugLastKeyTime and (now - self._tugLastKeyTime) < 0.065 then
+        return false
+    end
+    self._tugLastKeyTime = now
+    self._tugNextKey = (k == "A") and "D" or "A"
+
+    self._tugMyPulls = (self._tugMyPulls or 0) + 1
+    self._tugPullTimes = self._tugPullTimes or {}
+    table.insert(self._tugPullTimes, now)
+
+    if self:IsAuthority() then
+        self:HandleTugPull(FG:GetMyFullName(), 1)
+    else
+        self._tugUnsentPulls = (self._tugUnsentPulls or 0) + 1
+        self:EnsureTugFlushTicker()
+    end
+
+    FG:FireCallback("TUG_LOCAL_PULL", k, me.side or 1, self._tugNextKey, self._tugMyPulls)
+    return true
+end
+
+function Games:HandleTugPull(sender, count)
+    if not self:IsAuthority() or not self.state or self.state.game ~= FG.GAMES.TUG or self.state.phase ~= FG.PHASE.PLAYING then return end
+    local tg = self.state.tug
+    if not tg or tg.phase ~= "PULLING" then return end
+    local p = self:GetPlayerEntry(sender)
+    if not p then return end
+    local n = math.max(0, math.min(5, math.floor(tonumber(count) or 0)))
+    if n <= 0 then return end
+
+    self._tugPullsByPlayer = self._tugPullsByPlayer or {}
+    self._tugPullsByPlayer[p.name] = (self._tugPullsByPlayer[p.name] or 0) + n
+    if p.side == 2 then
+        self._tugPendingDelta2 = (self._tugPendingDelta2 or 0) + n
+        tg.p2 = (tg.p2 or 0) + n
+    else
+        self._tugPendingDelta1 = (self._tugPendingDelta1 or 0) + n
+        tg.p1 = (tg.p1 or 0) + n
+    end
+end
+
+function Games:StartTugPhysicsLoop(sid)
+    local tickSec = 0.15
+    self._tugTicker = FG:NewTicker(tickSec, function()
+        if not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING or not self.state.tug then
+            self:StopTugTimers()
+            return
+        end
+        local tg = self.state.tug
+        if tg.phase ~= "PULLING" then return end
+
+        tg.elapsed = (tg.elapsed or 0) + tickSec
+
+        -- In Sim Mode, every Sim Bot pulls at a competitive human pace (~5.3-6.9 pulls/sec avg with natural rhythm)
+        -- so YOUR A/D spamming genuinely carries your team to victory (or costs the match if you slack!)
+        if FG.simMode then
+            for i = 1, #self.state.players do
+                local p = self.state.players[i]
+                if FG:IsSimBot(p.name) then
+                    -- Average ~0.92 pulls per 0.15s tick (~6.1 pulls/sec) with lively variance
+                    local r = math.random(1, 100)
+                    local bp = (r <= 24) and 0 or ((r <= 82) and 1 or 2)
+                    if bp > 0 then
+                        self._tugPullsByPlayer[p.name] = (self._tugPullsByPlayer[p.name] or 0) + bp
+                        if p.side == 2 then
+                            self._tugPendingDelta2 = (self._tugPendingDelta2 or 0) + bp
+                            tg.p2 = (tg.p2 or 0) + bp
+                        else
+                            self._tugPendingDelta1 = (self._tugPendingDelta1 or 0) + bp
+                            tg.p1 = (tg.p1 or 0) + bp
+                        end
+                    end
+                end
+            end
+        end
+
+        local d1 = self._tugPendingDelta1 or 0
+        local d2 = self._tugPendingDelta2 or 0
+        self._tugPendingDelta1 = 0
+        self._tugPendingDelta2 = 0
+
+        -- Scale rope speed by sqrt(teamSize) so 1v1, 2v2, 5v5, and 20v20 all feel snappy & dramatic!
+        local stepPerPull = 4.2 / math.sqrt(math.max(1, tg.teamSize or 1))
+        tg.ropePos = math.max(-100, math.min(100, (tg.ropePos or 0) + (d2 - d1) * stepPerPull))
+
+        -- Update every player's live pulls/sec so everyone sees live rates next to every name!
+        local dur = math.max(0.3, tg.elapsed or 0.3)
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            local cnt = (self._tugPullsByPlayer and self._tugPullsByPlayer[p.name]) or 0
+            p.tugPulls = cnt
+            p.tugPps = cnt / dur
+            p.mult = math.floor(p.tugPps * 10 + 0.5) / 10
+        end
+
+        local hitEdge = (math.abs(tg.ropePos) >= 100)
+        local timeUp = (tg.elapsed >= (tg.maxTime or 20))
+        if hitEdge or timeUp then
+            self:FinishTugOfWar(hitEdge)
+        else
+            self:BroadcastTugSync()
+            FG:FireCallback("TUG_TICK", tg)
+        end
+    end)
+end
+
+function Games:FinishTugOfWar(draggedIn)
+    self:StopTugTimers()
+    local tg = self.state and self.state.tug
+    if not tg then return end
+    tg.phase = "DONE"
+
+    -- Determine winning side (-ropePos = Team Crimson, +ropePos = Team Azure; tiebreak by total pulls)
+    local winSide = 0
+    if (tg.ropePos or 0) < -0.5 then
+        winSide = 1
+    elseif (tg.ropePos or 0) > 0.5 then
+        winSide = 2
+    elseif (tg.p1 or 0) > (tg.p2 or 0) then
+        winSide = 1
+    elseif (tg.p2 or 0) > (tg.p1 or 0) then
+        winSide = 2
+    end
+    tg.winnerSide = winSide
+
+    -- Find MVP Puller!
+    local mvpName, mvpPulls = "", 0
+    for nm, cnt in pairs(self._tugPullsByPlayer or {}) do
+        if cnt > mvpPulls then
+            mvpName = nm; mvpPulls = cnt
+        end
+    end
+    tg.mvpName = mvpName
+    tg.mvpPulls = mvpPulls
+
+    local dur = math.max(0.5, tg.elapsed or 0.5)
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local cnt = (self._tugPullsByPlayer and self._tugPullsByPlayer[p.name]) or 0
+        p.tugPulls = cnt
+        p.roll = cnt -- Reuses existing wire field so every client gets exact final pulls in PAYOUT!
+        p.tugPps = cnt / dur
+        p.mult = math.floor(p.tugPps * 10 + 0.5) / 10
+    end
+
+    local pot = self.state.potCopper or 0
+    if winSide == 0 then
+        -- Exact dead-heat tie: refund everyone!
+        self.state.rakeCopper = 0
+        for i = 1, #self.state.players do
+            local p = self.state.players[i]
+            p.net = 0
+            p.status = "DONE"
+            p.resultText = string.format("Tie! (%.1f/s)", p.tugPps or 0)
+        end
+        self:FinalizeRound("Tug of War ended in an exact stalemate — all bets pushed!")
+        self:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+        return
+    end
+
+    local winners = {}
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        if (p.side or 1) == winSide then
+            table.insert(winners, p)
+        end
+    end
+    local _, share, rem, rake = self:ComputePvpDistribution(pot, #winners)
+    self.state.rakeCopper = rake
+
+    local firstGiven = false
+    for i = 1, #self.state.players do
+        local p = self.state.players[i]
+        local pps = p.tugPps or 0
+        if (p.side or 1) == winSide then
+            local extra = (not firstGiven) and rem or 0
+            firstGiven = true
+            p.net = (share + extra) - p.bet
+            p.status = "DONE"
+            p.resultText = string.format("WON! (%.1f/s)", pps)
+        else
+            p.net = -p.bet
+            p.status = "OUT"
+            p.resultText = string.format("Pulled in (%.1f/s)", pps)
+        end
+    end
+
+    local teamLabel = (winSide == 1) and "Team Crimson" or "Team Azure"
+    local mvpPps = (mvpPulls > 0) and (mvpPulls / dur) or 0
+    local mvpNote = (mvpName ~= "" and mvpPulls > 0) and string.format(" · MVP: %s (%.1f/s)", FG:ShortName(mvpName), mvpPps) or ""
+    local verb = draggedIn and "dragged them into the pit" or "won the rope battle"
+    local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+    self:FinalizeRound(string.format("%s %s for %s!%s%s", teamLabel, verb, FG:FormatMoneyPlain(pot - rake), mvpNote, rakeNote))
+    self:BroadcastState()
+    FG:FireCallback("STATE_UPDATED")
+end
+
+---------------------------------------------------------------------
 -- Game 6: Texas Hold'em Poker (2 Hole Cards + Flop / Turn / River + Real Betting!)
 ---------------------------------------------------------------------
 function Games:DrawPokerCard()
@@ -3218,7 +4280,7 @@ function Games:DrawPokerCard()
 end
 
 function Games:SendPrivatePokerHand(p)
-    if not self:IsHost() or not p or not p.cards or #p.cards < 2 then return end
+    if not self:IsAuthority() or not p or not p.cards or #p.cards < 2 then return end
     if FG:IsMe(p.name) then
         self._myPrivatePokerHand = {
             tableId = self.state.tableId,
@@ -3228,12 +4290,12 @@ function Games:SendPrivatePokerHand(p)
         return
     end
     if FG.simMode then return end
-    local payload = string.format("%d:%d:%s", self.state.tableId or 0, self.state.sessionId or 0, table.concat(p.cards, ","))
+    local payload = string.format("%s:%s:%s", tostring(self.state.tableId or 0), tostring(self.state.sessionId or 0), table.concat(p.cards, ","))
     FG.Comm:SendWhisper(p.name, "HAND", payload)
 end
 
 function Games:BroadcastAllPrivatePokerHands()
-    if not self:IsHost() or self.state.game ~= FG.GAMES.POKER or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if not self:IsAuthority() or self.state.game ~= FG.GAMES.POKER or self.state.phase ~= FG.PHASE.PLAYING then return end
     for i = 1, #self.state.players do
         self:SendPrivatePokerHand(self.state.players[i])
     end
@@ -3384,27 +4446,12 @@ function Games:SettlePokerHands(wonByFold)
     if wonByFold then
         local active = self:GetActivePokerPlayers()
         local winner = active[1] and active[1].p
-        local _, share, rem, rake = self:ComputePvpDistribution(pot, winner and 1 or 0)
-        self.state.rakeCopper = rake
+        local mainWinners = winner and { winner } or {}
         local winSet = {}
         if winner then winSet[winner.name] = true end
-        for i = 1, #self.state.players do
-            local p = self.state.players[i]
-            if p.role ~= "RAIL" then
-                if winner and p.name == winner.name then
-                    p.net = (share + rem) - p.bet
-                    p.status = "DONE"
-                    p.resultText = "WIN (Opponents Folded)"
-                else
-                    p.net = -p.bet
-                    p.status = "FOLD"
-                    p.resultText = "Folded"
-                end
-            end
-        end
-        local railNote = self:SettlePvpRailSidePot(winSet)
-        local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
-        self:FinalizeRound(string.format("%s wins %s — everyone else folded!%s%s", winner and FG:ShortName(winner.name) or "?", FG:FormatMoneyPlain(pot - rake), rakeNote, railNote))
+        local winNames, _, paidSeat, totalRake, railNote = self:SettleHoldemPools(mainWinners, winSet, pot, true, nil)
+        local rakeNote = (totalRake > 0) and (" (Rake " .. FG:FormatMoneyPlain(totalRake) .. ")") or ""
+        self:FinalizeRound(string.format("%s wins %s — everyone else folded!%s%s", winNames[1] or "?", FG:FormatMoneyPlain(paidSeat), rakeNote, railNote))
         return
     end
 
@@ -3428,40 +4475,11 @@ function Games:SettlePokerHands(wonByFold)
         end
     end
 
-    local _, share, rem, rake = self:ComputePvpDistribution(pot, #winners)
-    self.state.rakeCopper = rake
-    local winNames = {}
-    local winLabel = ""
-    local firstGiven = false
-
-    for i = 1, #self.state.players do
-        local p = self.state.players[i]
-        if p.role ~= "RAIL" then
-            local ev = evals[i]
-            if ev and ev.score == bestScore then
-                local extra = (not firstGiven) and rem or 0
-                firstGiven = true
-                p.net = (share + extra) - p.bet
-                p.status = "DONE"
-                p.resultText = ((#winners > 1) and "TIE: " or "WIN: ") .. ev.label
-                table.insert(winNames, FG:ShortName(p.name))
-                winLabel = ev.label
-            elseif p.status == "FOLD" then
-                p.net = -p.bet
-                p.resultText = "Folded"
-            else
-                p.net = -p.bet
-                p.status = "OUT"
-                p.resultText = ev and ev.label or "Lost"
-            end
-        end
-    end
-    local railNote = self:SettlePvpRailSidePot(winSet)
-
-    local rakeNote = (rake > 0) and (" (Rake " .. FG:FormatMoneyPlain(rake) .. ")") or ""
+    local winNames, winLabel, paidSeat, totalRake, railNote = self:SettleHoldemPools(winners, winSet, pot, false, evals)
+    local rakeNote = (totalRake > 0) and (" (Rake " .. FG:FormatMoneyPlain(totalRake) .. ")") or ""
     local headline = (#winners > 1)
-        and string.format("SPLIT POT! %s tied with %s (%s%s).%s", table.concat(winNames, " & "), winLabel, FG:FormatMoneyPlain(pot - rake), rakeNote, railNote)
-        or string.format("%s wins %s with %s%s!%s", winNames[1] or "?", FG:FormatMoneyPlain(pot - rake), winLabel, rakeNote, railNote)
+        and string.format("SPLIT POT! %s tied with %s (%s%s).%s", table.concat(winNames, " & "), winLabel, FG:FormatMoneyPlain(paidSeat), rakeNote, railNote)
+        or string.format("%s wins %s with %s%s!%s", winNames[1] or "?", FG:FormatMoneyPlain(paidSeat), winLabel, rakeNote, railNote)
     self:FinalizeRound(headline)
 end
 
@@ -3474,7 +4492,7 @@ function Games:SendAction(action, targetName)
         -- Client-side trust boundary: track locally agreed double down
         self._localAgreedMaxCopper = (self.state.betCopper or 0) * 2
     end
-    if self:IsHost() then
+    if self:IsAuthority() then
         self:HandlePlayerAction(targetName or FG:GetMyFullName(), action)
     else
         FG.Comm:Send("ACT", tostring(self.state.sessionId or 0) .. "|" .. tostring(action))
@@ -3482,7 +4500,7 @@ function Games:SendAction(action, targetName)
 end
 
 function Games:HandlePlayerAction(sender, rawAction)
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.PLAYING then return end
 
     -- Optional sessionId prefix on client ACT messages (drops stale-round actions!)
     local action = rawAction
@@ -3578,7 +4596,7 @@ function Games:HandlePlayerAction(sender, rawAction)
             end
         end
         FG:After(1.35, function()
-            if not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
+            if not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then return end
             if nextIdx > 0 then
                 self.state.turnIndex = nextIdx
                 self.state.players[nextIdx].status = "PLAYING"
@@ -3699,7 +4717,7 @@ end
 
 -- Automated AI turns for simulated bots when running Solo Simulator Mode (/gmate sim)
 function Games:ScheduleSimBotTurn()
-    if not FG.simMode or not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if not FG.simMode or not self:IsAuthority() or self.state.phase ~= FG.PHASE.PLAYING then return end
     if self._simPending then return end
 
     local cur = self:GetCurrentTurnPlayer()
@@ -3724,7 +4742,7 @@ function Games:ScheduleSimBotTurn()
     end
     FG:After(delay, function()
         self._simPending = false
-        if not FG.simMode or not self:IsHost() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
+        if not FG.simMode or not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
             return
         end
         if self.state.game == FG.GAMES.DICE then
@@ -3762,7 +4780,7 @@ end
 
 -- Host helper to force-advance an AFK player so a game never stalls
 function Games:HostForceTurn()
-    if not self:IsHost() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if not self:IsAuthority() or self.state.phase ~= FG.PHASE.PLAYING then return end
     if self.state.game == FG.GAMES.DICE then
         for i = 1, #self.state.players do
             local p = self.state.players[i]
@@ -3827,7 +4845,59 @@ function Games:FinalizeRound(headline)
         if (p.net or 0) > 0 then
             table.insert(payoutParts, string.format("%s +%s", FG:ShortName(p.name), FG:FormatMoneyPlain(p.net)))
         end
+
+        -- Promote any queued mid-round Rail pick so it's active for the next round right away!
+        if p.role == "RAIL" and p.nextBackTarget and p.nextBackTarget ~= "" then
+            local qTgt = self:GetPlayerEntry(p.nextBackTarget)
+            if qTgt and qTgt.role ~= "RAIL" then
+                p.backTarget = qTgt.name
+            end
+            p.nextBackTarget = ""
+        end
     end
+
+    -- Automatically bring back anyone who sat out or deposited mid-round so everyone is prompted to place bets!
+    local rejoinMap = {}
+    if self._sittingOutNext then
+        for nm, meta in pairs(self._sittingOutNext) do rejoinMap[nm] = meta end
+        self._sittingOutNext = nil
+    end
+    if self._pendingRejoin then
+        for nm in pairs(self._pendingRejoin) do
+            if not rejoinMap[nm] then rejoinMap[nm] = { role = "RAIL" } end
+        end
+        self._pendingRejoin = nil
+    end
+    local rejoinedAny = false
+    for nm, meta in pairs(rejoinMap) do
+        if not self:GetPlayerEntry(nm) then
+            local rp = self:AddPlayerInternal(nm)
+            if rp then
+                rp.nextVote = ""
+                rp.status = "NEXT"
+                rp.resultText = "Place bet"
+                rp.payoutPaid = true
+                if self:SupportsRailBetting(self.state.game) and meta and meta.role == "RAIL" then
+                    rp.role = "RAIL"
+                end
+                local pref = (self._pendingRailTarget and self._pendingRailTarget[nm]) or (meta and meta.backTarget)
+                if pref and pref ~= "" and rp.role == "RAIL" then
+                    local qt = self:GetPlayerEntry(pref)
+                    if qt and qt.role ~= "RAIL" then rp.backTarget = qt.name end
+                end
+                if self._pendingRailTarget then self._pendingRailTarget[nm] = nil end
+                for k = #(self.state.spectators or {}), 1, -1 do
+                    if self.state.spectators[k] == nm then table.remove(self.state.spectators, k) end
+                end
+                rejoinedAny = true
+            end
+        end
+    end
+    if rejoinedAny then
+        self:NormalizeSeatAndRailRoles(false)
+        self:RefreshPlayerBanks()
+    end
+    self:RecalcPot()
 
     local compactLine = string.format("[Gamble Mate] %s: %s", gameShort, headline or "Complete")
     if #payoutParts > 0 then
@@ -3861,9 +4931,6 @@ function Games:FinalizeRound(headline)
     end
 
     FG:FireCallback("ROUND_SETTLED", self.state)
-    if FG.simMode then
-        self:ScheduleSimBotVotes()
-    end
 end
 
 function Games:AnnounceSummary()
@@ -3970,6 +5037,16 @@ function Games:SerializeState()
         s.poker and string.format("%s,%d,%d,%s,%d", s.poker.street or "PREFLOP", s.poker.currentBet or 0, s.poker.streetRaises or 0, table.concat(s.poker.board or {}, "~"), s.poker.betStep or self:GetPokerUnitCopper()) or "",
         tostring(s.pokerStakePct or 10),
         raceStr,
+        s.tug and string.format("%s,%d,%.1f,%d,%d,%d,%s,%d,%d",
+            s.tug.phase or "DONE",
+            s.tug.winnerSide or 0,
+            s.tug.ropePos or 0,
+            s.tug.p1 or 0,
+            s.tug.p2 or 0,
+            s.tug.countdown or 0,
+            FG:EscapeField(s.tug.mvpName or ""),
+            s.tug.mvpPulls or 0,
+            s.tug.teamSize or 1) or "",
     }, ":")
 
     local hidePokerCards = (s.game == FG.GAMES.POKER and s.phase == FG.PHASE.PLAYING)
@@ -4004,6 +5081,7 @@ function Games:SerializeState()
             FG:EscapeField(p.mountName or ""),
             (p.role == "RAIL") and "R" or "",
             FG:EscapeField(p.backTarget or ""),
+            FG:EscapeField(p.nextBackTarget or ""),
         }
         table.insert(pChunks, table.concat(pFields, ":"))
     end
@@ -4115,6 +5193,23 @@ function Games:DeserializeState(payload)
             }
         end
     end
+    if h[28] and h[28] ~= "" then
+        local tgf = FG:Split(h[28], ",")
+        if #tgf >= 5 then
+            st.tug = {
+                phase = tgf[1] or "DONE",
+                winnerSide = tonumber(tgf[2]) or 0,
+                ropePos = tonumber(tgf[3]) or 0,
+                p1 = tonumber(tgf[4]) or 0,
+                p2 = tonumber(tgf[5]) or 0,
+                countdown = tonumber(tgf[6]) or 0,
+                mvpName = FG:UnescapeField(tgf[7] or ""),
+                mvpPulls = tonumber(tgf[8]) or 0,
+                teamSize = tonumber(tgf[9]) or 1,
+                maxTime = 20,
+            }
+        end
+    end
 
     st.players = {}
     if top[2] and top[2] ~= "" then
@@ -4149,6 +5244,7 @@ function Games:DeserializeState(payload)
                     mountName = FG:UnescapeField(pf[19] or ""),
                     role = (pf[20] == "R") and "RAIL" or "SEAT",
                     backTarget = FG:UnescapeField(pf[21] or ""),
+                    nextBackTarget = FG:UnescapeField(pf[22] or ""),
                 })
             end
         end
@@ -4255,6 +5351,8 @@ function Games:OnReceiveState(sender, payload)
         FG:FireCallback("BATTLE_STARTED", newState.battle)
     elseif newState.game == FG.GAMES.RACE and newState.phase == FG.PHASE.PLAYING and newState.race and prevSessionId ~= newState.sessionId then
         FG:FireCallback("RACE_STARTED", newState.race)
+    elseif newState.game == FG.GAMES.TUG and newState.phase == FG.PHASE.PLAYING and newState.tug and prevSessionId ~= newState.sessionId then
+        FG:FireCallback("TUG_STARTED", newState.tug)
     end
 
     if newState.phase == FG.PHASE.PAYOUT and (prevPhase ~= FG.PHASE.PAYOUT or prevSessionId ~= newState.sessionId) then
