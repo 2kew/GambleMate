@@ -2735,6 +2735,42 @@ function UI:BuildStageRace(parent)
         lane.popTxt = pop
     end
 
+    -- Dedicated Winner Row Glow Frame + Twinkling Gold Sparkles (strictly ABOVE models on raceOverlay!)
+    local winFrame = CreateFrame("Frame", nil, ov)
+    winFrame:SetSize(STAGE_W - 4, 48)
+    winFrame:EnableMouse(false)
+    local winGlow = winFrame:CreateTexture(nil, "BACKGROUND", nil, -2)
+    winGlow:SetAllPoints()
+    winGlow:SetTexture("Interface\\Buttons\\WHITE8X8")
+    winGlow:SetBlendMode("ADD")
+    winGlow:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.22)
+    winFrame.glow = winGlow
+    winFrame._border = T:Border(winFrame, T.C.gold, 2, 0)
+
+    local winBadge = T:Chip(winFrame, "WINNER", "solidGold", { height = 18 })
+    winBadge:SetPoint("RIGHT", winFrame, "RIGHT", -68, 0)
+    winFrame.badge = winBadge
+    winFrame:Hide()
+    self.raceWinFrame = winFrame
+
+    self.raceSparkles = {}
+    for s = 1, 12 do
+        local sp = ov:CreateTexture(nil, "OVERLAY", nil, 3)
+        sp:SetTexture("Interface\\Cooldown\\star4")
+        sp:SetBlendMode("ADD")
+        sp:SetSize(18, 18)
+        sp:Hide()
+        self.raceSparkles[s] = {
+            tex = sp,
+            xFrac = ((s - 0.5) / 12),
+            yOff = (((s * 37) % 100) / 100) - 0.5,
+            phase = s * 0.85,
+            speed = 3.2 + (s % 4) * 0.9,
+            baseSz = 14 + (s % 3) * 6,
+            isWhite = (s % 3 == 0),
+        }
+    end
+
     -- Bottom Live Race Announcer Bar (640 x 32)
     local annBar = CreateFrame("Frame", nil, p)
     annBar:SetSize(STAGE_W, 32)
@@ -5367,13 +5403,14 @@ function UI:RefreshStage(st)
         end
         self:ResetBattleFX()
     end
-    if not isRace and (self.raceAnimTicker or self._racePendingStart) then
+    if not isRace and (self.raceAnimTicker or self._racePendingStart or self.raceSparkleTicker) then
         self._racePendingStart = false
         self._raceRunId = (self._raceRunId or 0) + 1
         if self.raceAnimTicker and self.raceAnimTicker.Cancel then
             self.raceAnimTicker:Cancel()
             self.raceAnimTicker = nil
         end
+        self:StopRaceWinnerSparkles()
     end
 
     if isLobby then
@@ -6067,6 +6104,78 @@ end
 ---------------------------------------------------------------------
 -- Mount Derby 3D Race Engine & Smooth Gallop Renderer
 ---------------------------------------------------------------------
+function UI:StopRaceWinnerSparkles()
+    if self.raceSparkleTicker and self.raceSparkleTicker.Cancel then
+        self.raceSparkleTicker:Cancel()
+        self.raceSparkleTicker = nil
+    end
+    self._raceSparkleLaneKey = nil
+    if self.raceWinFrame then self.raceWinFrame:Hide() end
+    for i = 1, #(self.raceSparkles or {}) do
+        if self.raceSparkles[i] and self.raceSparkles[i].tex then
+            self.raceSparkles[i].tex:Hide()
+        end
+    end
+end
+
+function UI:StartRaceWinnerSparkles(topY, laneH)
+    local T = FG.Theme
+    if not self.raceWinFrame or not self.raceOverlay then return end
+    local key = tostring(topY) .. ":" .. tostring(laneH)
+    if self.raceSparkleTicker and self._raceSparkleLaneKey == key then
+        self.raceWinFrame:Show()
+        return
+    end
+    self:StopRaceWinnerSparkles()
+    self._raceSparkleLaneKey = key
+
+    local wf = self.raceWinFrame
+    wf:ClearAllPoints()
+    wf:SetPoint("TOPLEFT", self.raceOverlay, "TOPLEFT", 2, topY)
+    wf:SetSize(STAGE_W - 4, laneH)
+    wf:Show()
+
+    local t = 0
+    local midY = topY - math.floor(laneH / 2)
+    local halfH = math.max(6, math.floor(laneH * 0.38))
+
+    self.raceSparkleTicker = FG:NewTicker(0.05, function()
+        if not self.stageRace or not self.stageRace:IsShown() then
+            self:StopRaceWinnerSparkles()
+            return
+        end
+        t = t + 0.05
+        -- Gentle pulsing golden aura on winning row
+        local pulse = 0.12 + 0.14 * (0.5 + 0.5 * math.sin(t * 4.4))
+        if wf.glow then
+            wf.glow:SetVertexColor(T.C.gold[1], T.C.gold[2], T.C.gold[3], pulse)
+        end
+        -- Twinkling rotating golden & white stars across the winning row!
+        for i = 1, #(self.raceSparkles or {}) do
+            local sp = self.raceSparkles[i]
+            local wave = math.sin(t * sp.speed + sp.phase)
+            if wave > 0.05 then
+                local a = math.min(1, wave * 1.15)
+                local sz = sp.baseSz * (0.65 + 0.55 * wave)
+                local sx = 24 + sp.xFrac * (STAGE_W - 76) + math.sin(t * 1.4 + sp.phase) * 14
+                local sy = midY + sp.yOff * (halfH * 2)
+                sp.tex:ClearAllPoints()
+                sp.tex:SetPoint("CENTER", self.raceOverlay, "TOPLEFT", sx, sy)
+                sp.tex:SetSize(sz, sz)
+                if sp.isWhite then
+                    sp.tex:SetVertexColor(1, 0.98, 0.88, a)
+                else
+                    sp.tex:SetVertexColor(1, 0.84, 0.24, a)
+                end
+                if sp.tex.SetRotation then sp.tex:SetRotation(t * 1.6 + sp.phase) end
+                sp.tex:Show()
+            else
+                sp.tex:Hide()
+            end
+        end
+    end)
+end
+
 function UI:SyncRaceLayers()
     if not self.raceTrack then return end
     local base = self.raceTrack:GetFrameLevel() or 1
@@ -6158,6 +6267,8 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             lane.plate:ClearAllPoints()
             lane.plate:SetPoint("LEFT", self.raceOverlay, "TOPLEFT", 5, midY)
             lane.plate._border:SetColor(isWin and T.C.gold or (isMe and T.C.emerald or { mt.rgb[1], mt.rgb[2], mt.rgb[3], 0.35 }))
+            lane.plate._border:SetThickness(isWin and 2 or 1)
+            lane.plate:SetAlpha((winnerIdx and not isWin) and 0.55 or 1.0)
             lane.plate.text:SetText(string.format("%s#%d|r %s%s|r", rkCol, rk, nameCol, mName))
             lane.plate:Show()
 
@@ -6191,13 +6302,16 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
         end
     end
 
-    if winnerIdx then
-        self.raceTrack._border:SetColor(T.C.emerald)
-        self.raceTrack._glow:SetColor(T.C.emerald)
+    if winnerIdx and winnerIdx >= 1 and winnerIdx <= count then
+        local winTopY = -3 - (winnerIdx - 1) * laneH
+        self.raceTrack._border:SetColor(T.C.gold)
+        self.raceTrack._glow:SetColor(T.C.gold)
         self.raceTrack._glow:Show(false)
+        self:StartRaceWinnerSparkles(winTopY, laneH)
     else
         self.raceTrack._border:SetColor(T.C.line2)
         self.raceTrack._glow:Hide()
+        self:StopRaceWinnerSparkles()
     end
 end
 
@@ -6233,6 +6347,7 @@ function UI:PlayRaceAnimation(race)
         self.raceAnimTicker:Cancel()
         self.raceAnimTicker = nil
     end
+    self:StopRaceWinnerSparkles()
 
     self._raceRunId = (self._raceRunId or 0) + 1
     self._racePendingStart = true
