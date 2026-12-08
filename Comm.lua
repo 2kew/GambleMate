@@ -416,6 +416,16 @@ end
 -- Party / Raid Chat Announcements (Private Group Channels Only, Compact)
 ---------------------------------------------------------------------
 function Comm:SendGroupChat(lines, force)
+    -- Stealth Mode: NEVER touch Party/Raid chat (even on manual /gmate post)
+    if FG.IsStealthMode and FG:IsStealthMode() then
+        if force then
+            if type(lines) == "string" then lines = { lines } end
+            local preview = tostring((lines and lines[1]) or ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            FG:Print(FG.COLORS.BLUE .. "[Stealth Mode]|r Party/Raid chat blocked" .. (preview ~= "" and (" — private preview: " .. preview) or "."))
+        end
+        return false
+    end
+
     if not force and FG.db and FG.db.settings and not FG.db.settings.announceChat then
         return false
     end

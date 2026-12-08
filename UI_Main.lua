@@ -65,7 +65,7 @@ function UI:Init()
     FG:RegisterCallback("TUG_LOCAL_PULL", function(key, mySide, nextKey, totalPulls) self:OnTugLocalPull(key, mySide, nextKey, totalPulls) end)
     FG:RegisterCallback("ROUND_SETTLED", function(st)
         local isParticipant = FG.Games and (FG.Games:IsHost() or FG.Games:GetMyPlayerEntry() ~= nil)
-        local inCombat = InCombatLockdown and InCombatLockdown()
+        local inCombat = (InCombatLockdown and InCombatLockdown()) or (FG:IsHideOnCombat() and FG:IsAnyMemberInCombat())
         if isParticipant and not inCombat and self.frame and not self.frame:IsShown() then
             self.frame:Show()
         end
@@ -75,7 +75,59 @@ function UI:Init()
         end
     end)
 
+    FG:RegisterCallback("COMBAT_STATE_CHANGED", function(inCombat, who)
+        self:HandleCombatVisibility(inCombat, who)
+    end)
+    FG:RegisterCallback("COMBAT_PAUSE_CHANGED", function(paused, who)
+        if paused then
+            self:SetTugKeyboardActive(false)
+        end
+        self:Refresh()
+    end)
+    FG:RegisterCallback("SETTINGS_UPDATED", function()
+        if self.settingsPopover and self.settingsPopover:IsShown() then
+            self.settingsPopover:Refresh()
+        end
+        self:Refresh()
+    end)
+
     self:Refresh()
+end
+
+function UI:HandleCombatVisibility(inCombat, who)
+    if inCombat then
+        if FG:IsHideOnCombat() then
+            self:SetTugKeyboardActive(false)
+            local wasMain = (self.frame and self.frame:IsShown()) and true or false
+            local wasStats = (FG.UI_Stats and FG.UI_Stats.frame and FG.UI_Stats.frame:IsShown()) and true or false
+            if wasMain or wasStats then
+                self._combatHidMain = self._combatHidMain or wasMain
+                self._combatHidStats = self._combatHidStats or wasStats
+                if wasMain and self.frame then self.frame:Hide() end
+                if wasStats and FG.UI_Stats and FG.UI_Stats.frame then FG.UI_Stats.frame:Hide() end
+                local whoShort = who and FG:ShortName(who) or "group"
+                local pauseNote = (FG.Games and FG.Games:HasActiveSession()) and " & paused" or ""
+                FG:Print(FG.COLORS.GOLD .. "Combat (" .. whoShort .. ") — Gamble Mate hidden" .. pauseNote .. " until combat ends.|r")
+            end
+        end
+    else
+        local restoreMain = self._combatHidMain
+        local restoreStats = self._combatHidStats
+        self._combatHidMain = false
+        self._combatHidStats = false
+        if restoreMain or restoreStats then
+            if restoreMain and self.frame then
+                self.frame:Show()
+                self:Refresh()
+            end
+            if restoreStats and FG.UI_Stats and FG.UI_Stats.frame then
+                FG.UI_Stats.frame:Show()
+                FG.UI_Stats:Refresh()
+            end
+            local resumeNote = (FG.Games and FG.Games:HasActiveSession()) and " & resumed" or ""
+            FG:Print(FG.COLORS.GREEN .. "Combat ended — Gamble Mate restored" .. resumeNote .. "!|r")
+        end
+    end
 end
 
 function UI:Toggle()
@@ -463,11 +515,27 @@ function UI:BuildHeader(f)
     self.simBtn = simBtn
 
     -- Gear Settings Popover Button
-    local gearBtn = T:IconButton(hdr, FG.ICONS.GEAR, 24, "Settings", "Toggle chat announcements, trade auto-fill, and sound effects.")
+    local gearBtn = T:IconButton(hdr, FG.ICONS.GEAR, 24, "Settings", "Toggle Stealth Mode, Hide & Pause on Combat, chat announcements, trade auto-fill, and sounds.")
     gearBtn:SetPoint("LEFT", simBtn, "RIGHT", 6, 0)
+    local gearDot = T:StatusDot(gearBtn, "violet", 6)
+    gearDot:SetPoint("TOPRIGHT", gearBtn, "TOPRIGHT", -1, -1)
+    gearDot:Hide()
+    gearBtn.stealthDot = gearDot
     self.gearBtn = gearBtn
 
-    local popover = T:Popover("GambleMateSettingsPopover", gearBtn, 252, "Settings", {
+    local popover = T:Popover("GambleMateSettingsPopover", gearBtn, 278, "Settings", {
+        {
+            label = "Stealth mode",
+            help  = "Blocks all party/raid chat messages",
+            get   = function() return FG:IsStealthMode() end,
+            set   = function(v) FG:SetStealthMode(v) end,
+        },
+        {
+            label = "Hide & pause on combat",
+            help  = "Auto-hides UI & pauses on pulls",
+            get   = function() return FG:IsHideOnCombat() end,
+            set   = function(v) FG:SetHideOnCombat(v) end,
+        },
         {
             label = "Announce to party/raid chat",
             help  = "Compact 1-line round results",
@@ -482,7 +550,7 @@ function UI:BuildHeader(f)
         },
         {
             label = "Sound effects",
-            help  = "Cards, dice, slots, and duel SFX",
+            help  = "Cards, dice, and duel SFX",
             get   = function() return FG:GetSetting("sounds", true) end,
             set   = function(v) FG:SaveSetting("sounds", v) end,
         },
@@ -1154,6 +1222,16 @@ function UI:BuildContextStrip(parent)
     rosterBtn:SetTooltip("Toggle Players Drawer", "Open or close the side Players & Bank Management drawer (opens automatically for Host).", "ANCHOR_BOTTOM")
     bar.rosterBtn = rosterBtn
 
+    local resumeBtn = T:Button(bar, "primary", "S", "Resume", { width = 62, height = 24 })
+    resumeBtn:SetPoint("RIGHT", rosterBtn, "LEFT", -6, 0)
+    resumeBtn:SetScript("OnClick", function()
+        FG:PlaySound("CLICK")
+        if FG.Games then FG.Games:ForceResumeCombat() end
+    end)
+    resumeBtn:SetTooltip("Force Resume Table", "Override a combat pause immediately (useful if a raid member is stuck in combat).", "ANCHOR_BOTTOM")
+    resumeBtn:Hide()
+    bar.resumeBtn = resumeBtn
+
     bar:Hide()
     self.contextStrip = bar
 end
@@ -1179,7 +1257,11 @@ function UI:RefreshContextStrip(st)
     bar.gameIcon:SetTexture(info.icon)
     bar.gameName:SetText(info.display or info.name or st.game)
 
-    if st.phase == FG.PHASE.PLAYING then
+    if st.paused then
+        bar.phaseChip:SetTone("amber")
+        bar.phaseChip:SetText("PAUSED")
+        bar.phaseChip:SetPulse(true)
+    elseif st.phase == FG.PHASE.PLAYING then
         bar.phaseChip:SetTone("emerald")
         bar.phaseChip:SetText("PLAYING")
         bar.phaseChip:SetPulse(true)
@@ -1202,7 +1284,16 @@ function UI:RefreshContextStrip(st)
     if G:IsSpectator() and st.phase ~= FG.PHASE.LOBBY then
         hostLine = hostLine .. "  " .. T:Hex("amber") .. "SPECTATING|r"
     end
+    if st.paused then
+        local whoP = (st.pausedBy and st.pausedBy ~= "") and (" (" .. FG:ShortName(st.pausedBy) .. ")") or ""
+        hostLine = hostLine .. "  " .. T:Hex("amber") .. "COMBAT PAUSE" .. whoP .. "|r"
+    elseif FG:IsStealthMode() then
+        hostLine = hostLine .. "  " .. T:Hex("violet") .. "STEALTH|r"
+    end
     bar.subLine:SetText(hostLine)
+    if bar.resumeBtn then
+        bar.resumeBtn:SetShown(st.paused and G:IsAuthority())
+    end
 
     bar.statBet:SetValue(FG:FormatMoneyUI(st.betCopper or 0, false, 11), T.C.text)
     local canEditBet = isHost and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT) and not G.closingCashoutMode
@@ -1232,6 +1323,9 @@ function UI:RefreshContextStrip(st)
     end
     local showPost = isHost and not G.closingCashoutMode
     bar.postBtn:SetShown(showPost)
+    if showPost then
+        bar.postBtn:SetAlpha(FG:IsStealthMode() and 0.35 or 1.0)
+    end
     if bar.rosterBtn then
         bar.rosterBtn:ClearAllPoints()
         if showPost then
@@ -6229,6 +6323,7 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
     if self.visualDie2._glow then self.visualDie2._glow:Hide() end
 
     self.diceAnimTicker = FG:NewTicker(0.048, function()
+        if FG.Games and FG.Games:IsCombatPaused() then return end
         ticks = ticks + 1
         local done = (ticks >= maxTicks)
         local t = ticks / maxTicks
@@ -6312,6 +6407,9 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
                 local hdr = (target >= 900) and ("MONSTER ROLL " .. target .. "!") or ("HIGH ROLL " .. target)
                 self:PlayEpicCelebration(hdr, "You set the bar high!", tier)
             end
+            if self.diceAnimTicker and self.diceAnimTicker.Cancel then
+                self.diceAnimTicker:Cancel()
+            end
             self.diceAnimTicker = nil
         else
             if ticks % 4 == 0 then FG:PlaySound("DICE_TICK") end
@@ -6320,7 +6418,7 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
             self.diceRollNumTxt:SetTextColor(T.C.text[1], T.C.text[2], T.C.text[3], 1)
             self.diceRollNumTxt:SetText(tostring(math.random(1, ceiling)))
         end
-    end, maxTicks)
+    end)
 end
 
 function UI:PlayEpicCelebration(titleText, subText, tier)
@@ -6837,10 +6935,18 @@ function UI:PlayBattleAnimation(battle)
     local prevHP = { 100, 100 }
 
     local function RunNextExchange()
-        if self._battleRunId ~= runId then return end
+        if self._battleRunId ~= runId then
+            if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
+            self.battleAnimTicker = nil
+            return
+        end
         idx = idx + 1
         local step = steps[idx]
-        if not step then self.battleAnimTicker = nil; return end
+        if not step then
+            if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
+            self.battleAnimTicker = nil
+            return
+        end
 
         self:ResetBattleFX()
 
@@ -6887,7 +6993,9 @@ function UI:PlayBattleAnimation(battle)
         if ab.castModel then
             self:ShowSpellModel(self.battleCastMdl, ab.castModel, atkBaseX, 0, dir > 0 and 0.4 or -0.4, 1.95, -0.04)
         end
-        if ab.kind == "PROJECTILE" or ab.kind == "BURST" then
+        if ab.castSound then
+            FG:PlaySoundFileId(ab.castSound, (ab.kind == "MELEE") and nil or "BATTLE_CAST")
+        elseif ab.kind == "PROJECTILE" or ab.kind == "BURST" then
             FG:PlaySound("BATTLE_CAST")
         end
 
@@ -6939,12 +7047,12 @@ function UI:PlayBattleAnimation(battle)
             if self.battleProj then self.battleProj:Hide() end
 
             if isParry then
-                FG:PlaySound("BATTLE_PARRY")
+                FG:PlaySoundFileId({ 567838, 567837 }, "BATTLE_PARRY")
             elseif isCrit then
-                FG:PlaySound("BATTLE_CRIT")
+                FG:PlaySoundFileId(ab.critSound or ab.impactSound, "BATTLE_CRIT")
                 self:TriggerModelAnim(defBox, ANIM_CRIT)
             else
-                FG:PlaySound("BATTLE_HIT")
+                FG:PlaySoundFileId(ab.impactSound, "BATTLE_HIT")
                 self:TriggerModelAnim(defBox, ANIM_WOUND)
             end
 
@@ -6999,6 +7107,7 @@ function UI:PlayBattleAnimation(battle)
                     self:TriggerModelAnim(loseBox, ANIM_DEATH)
                 end
                 self._finishedBattleSession = FG.Games.state and FG.Games.state.sessionId or 0
+                if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
                 self.battleAnimTicker = nil
             end
         end
@@ -7176,15 +7285,29 @@ function UI:PlayBattleAnimation(battle)
         end, totalTicks)
     end
 
-    -- Brief 0.55s opening face-off beat, then 1.75s per exchange!
+    -- Brief 0.55s opening face-off beat, then 1.75s per exchange (pauses cleanly on combat!)
     FG:After(0.55, function()
         self._battlePendingStart = false
         if self._battleRunId ~= runId then return end
-        RunNextExchange()
-        if #steps > 1 then
+        local startedFirst = false
+        if not (FG.Games and FG.Games:IsCombatPaused()) then
+            RunNextExchange()
+            startedFirst = true
+        end
+        if not startedFirst or #steps > 1 then
             self.battleAnimTicker = FG:NewTicker(1.75, function()
+                if self._battleRunId ~= runId then
+                    if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
+                    self.battleAnimTicker = nil
+                    return
+                end
+                if FG.Games and FG.Games:IsCombatPaused() then return end
                 RunNextExchange()
-            end, #steps - 1)
+                if idx >= #steps then
+                    if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
+                    self.battleAnimTicker = nil
+                end
+            end)
         end
     end)
 end
@@ -7232,9 +7355,19 @@ function UI:Refresh()
         self.soloSimSizeSeg:SetSelected(FG.simSize or 4)
     end
 
-    -- Header Sim Pill
+    -- Header Sim Pill & Stealth/Combat Indicator Dot
     self.simBtn:SetVariant(FG.simMode and "violet" or "pill")
     self.simBtn:SetLabel(FG.simMode and "SIM ON" or "SIM")
+    if self.gearBtn and self.gearBtn.stealthDot then
+        local stealthOn = FG:IsStealthMode()
+        local combatOn = FG:IsHideOnCombat()
+        if stealthOn or combatOn then
+            self.gearBtn.stealthDot:SetTone(stealthOn and "violet" or "amber")
+            self.gearBtn.stealthDot:Show()
+        else
+            self.gearBtn.stealthDot:Hide()
+        end
+    end
 
     -- Header Nav Tabs
     if not hasSession then self.activeMainView = "TABLE" end
@@ -8677,7 +8810,12 @@ function UI:PlayRaceAnimation(race)
         local activeEvTexts = {}
 
         self.raceAnimTicker = FG:NewTicker(0.03, function()
-            if self._raceRunId ~= runId then return end
+            if self._raceRunId ~= runId then
+                if self.raceAnimTicker and self.raceAnimTicker.Cancel then self.raceAnimTicker:Cancel() end
+                self.raceAnimTicker = nil
+                return
+            end
+            if FG.Games and FG.Games:IsCombatPaused() then return end
             frame = frame + 1
 
             local curTick = math.min(totalTicks, math.floor((frame - 1) / subPerTick) + 1)
@@ -8761,11 +8899,12 @@ function UI:PlayRaceAnimation(race)
                     self.raceAnnouncerTxt:SetText(string.format("%sPHOTO FINISH!|r %s\"%s\"|r (%s) wins the Mount Derby!", T:Hex("emerald"), wlc.hex, wmName, FG:ShortName(wp.name)))
                 end
                 self._finishedRaceSession = st.sessionId or 0
+                if self.raceAnimTicker and self.raceAnimTicker.Cancel then self.raceAnimTicker:Cancel() end
                 self.raceAnimTicker = nil
             end
 
             self:LayoutRaceTrack(players, prog, not isDone, winIdx, activeEvTexts)
-        end, totalFrames)
+        end)
     end)
 end
 
@@ -9125,8 +9264,8 @@ function UI:RefreshStageTug(st)
         end
     end
 
-    -- Enable keyboard A/D capture ONLY while YOU are actively pulling!
-    local kbOn = (isPulling and me ~= nil and self.frame and self.frame:IsShown()) and true or false
+    -- Enable keyboard A/D capture ONLY while YOU are actively pulling (never while combat-paused!)
+    local kbOn = (isPulling and not st.paused and me ~= nil and self.frame and self.frame:IsShown() and not (InCombatLockdown and InCombatLockdown())) and true or false
     self:SetTugKeyboardActive(kbOn)
 
     if self.tugKeyA and self.tugKeyD then

@@ -2,7 +2,7 @@
 ## Title: |cFFFFD100Gamble Mate|r
 ## Notes: Synchronized party & raid gambling (3D Raid Tug of War, 3D Battle Arena, 3D Mount Derby, High Roll, Deathroll, 5-Man Texas Hold'em) with Table Bank escrow, 3D dice, Guild Ledger & P/L Graph.
 ## Author: Gamble Mate
-## Version: 2.3.1
+## Version: 2.4.0
 ## SavedVariables: GambleMateDB
 ## X-Curse-Project-ID: 1856687
 ## X-Wago-ID: EGPagjN1

@@ -158,12 +158,23 @@ function MinimapUI:Init()
         if FG.Games and FG.Games:HasActiveSession() then
             local st = FG.Games.state
             local info = FG.GAME_INFO[st.game] or { display = st.game }
-            local turnMe = (st.phase == FG.PHASE.PLAYING and FG.Games:IsMyTurn())
-            local line = (info.display or info.name) .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0) .. (turnMe and " · Your turn" or "")
-            local lc = turnMe and T.C.emeraldText or T.C.azureText
-            GameTooltip:AddLine(line, lc[1], lc[2], lc[3])
+            if st.paused then
+                local whoP = (st.pausedBy and st.pausedBy ~= "") and (" (" .. FG:ShortName(st.pausedBy) .. ")") or ""
+                GameTooltip:AddLine("Paused for combat" .. whoP, T.C.amberText[1], T.C.amberText[2], T.C.amberText[3])
+            else
+                local turnMe = (st.phase == FG.PHASE.PLAYING and FG.Games:IsMyTurn())
+                local line = (info.display or info.name) .. " · Pot " .. FG:FormatMoneyPlain(st.potCopper or 0) .. (turnMe and " · Your turn" or "")
+                local lc = turnMe and T.C.emeraldText or T.C.azureText
+                GameTooltip:AddLine(line, lc[1], lc[2], lc[3])
+            end
         elseif FG.simMode then
             GameTooltip:AddLine("Simulator Mode active", T.C.violetText[1], T.C.violetText[2], T.C.violetText[3])
+        end
+        if FG:IsStealthMode() or FG:IsHideOnCombat() then
+            local flags = {}
+            if FG:IsStealthMode() then table.insert(flags, "Stealth") end
+            if FG:IsHideOnCombat() then table.insert(flags, "Hide on Combat") end
+            GameTooltip:AddLine("Active: " .. table.concat(flags, " · "), T.C.violetText[1], T.C.violetText[2], T.C.violetText[3])
         end
         GameTooltip:AddDoubleLine("Left-click", "Open table", T.C.text2[1], T.C.text2[2], T.C.text2[3], T.C.text[1], T.C.text[2], T.C.text[3])
         GameTooltip:AddDoubleLine("Right-click", "Open ledger", T.C.text2[1], T.C.text2[2], T.C.text2[3], T.C.text[1], T.C.text[2], T.C.text[3])
@@ -185,6 +196,8 @@ function MinimapUI:Init()
 
     FG:RegisterCallback("STATE_UPDATED", function() self:RefreshPip() end)
     FG:RegisterCallback("GROUP_CHANGED", function() self:RefreshPip() end)
+    FG:RegisterCallback("COMBAT_PAUSE_CHANGED", function() self:RefreshPip() end)
+    FG:RegisterCallback("SETTINGS_UPDATED", function() self:RefreshPip() end)
     self:RefreshPip()
 end
 
@@ -192,9 +205,14 @@ function MinimapUI:RefreshPip()
     if not self.pipHolder or not self.pip then return end
     local G = FG.Games
     if G and G:HasActiveSession() then
-        local myTurn = (G.state.phase == FG.PHASE.PLAYING and G:IsMyTurn())
-        self.pip:SetTone(FG.simMode and not myTurn and "violet" or "emerald")
-        self.pip:SetPulse(myTurn)
+        if G:IsCombatPaused() then
+            self.pip:SetTone("amber")
+            self.pip:SetPulse(true)
+        else
+            local myTurn = (G.state.phase == FG.PHASE.PLAYING and G:IsMyTurn())
+            self.pip:SetTone(FG.simMode and not myTurn and "violet" or "emerald")
+            self.pip:SetPulse(myTurn)
+        end
         self.pipHolder:Show()
     elseif FG.simMode then
         self.pip:SetTone("violet")

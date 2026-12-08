@@ -15,7 +15,7 @@ Split into **Team Crimson vs. Team Azure** (strict even teams, from **1v1 up to 
 ![3D Raid Tug of War](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_tug.png)
 
 ### 2. 3D Battle Arena
-Watch iconic Azeroth champions (*Hogger vs. Murloc*, *Nefarian vs. Onyxia*, *Baron Geddon vs. Patchwerk*, *Thrall vs. Bolvar*, *Kel'Thuzad vs. Jaina*) clash inside a unified 3D arena with real Classic combat animations and spell effects. Supports up to **40-man** parimutuel side-backing with live Tote odds.
+Watch iconic Azeroth champions (*Hogger vs. Murloc*, *Nefarian vs. Onyxia*, *Baron Geddon vs. Patchwerk*, *Thrall vs. Bolvar*, *Kel'Thuzad vs. Jaina*) clash inside a unified 3D arena with real Classic combat animations, spell effects, and **authentic Classic WoW spell, weapon, parry, and creature sound effects** across all 30 skills. Supports up to **40-man** parimutuel side-backing with live Tote odds.
 
 ![3D Battle Arena — Baron Geddon vs. Patchwerk](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_arena.png)
 
@@ -49,6 +49,7 @@ A tight 5-seat party ring with **true private hole cards** (never exposed over t
   - **Guild:** Automatically syncs stats across guildmates running Gamble Mate — click any teammate to inspect their full Summary and P/L Graph.
   - **Host Book:** Dedicated persistent ledger tracking **Escrow Owed**, **Players Owed**, **Free Gold**, and a full **Host Journal** with 1-click **Cash Out Next**.
 - **Table Bank Escrow & Assisted Trade Helper** — Deposit once to play continuous rounds without trading after every game, then request a cash-out anytime. The Trade Helper docks beside Blizzard's trade frame to pre-fill and reconcile exact gold amounts — **never auto-accepts trades (100% ToS compliant)**.
+- **Stealth Mode & Hide/Pause on Combat *(New in v2.4!)*** — Toggle **Stealth mode** (`/gmate stealth`) to mute all Party/Raid chat messages while syncing silently over addon channels, and **Hide & pause on combat** (`/gmate combat`) to auto-hide windows and sync-pause active games whenever you or a party/raid member pulls — then automatically restore and resume when combat clears!
 - **4-, 10-, 20-, & 40-Man Solo Simulator (`SIM`)** — Test every game solo in both **Host Mode** and **Player Mode** with simulated raid bots before raid night.
 - **Raid-Friendly & Zero Spam** — Syncs quietly over throttled addon channels and never spams Say, Yell, Trade, or Whisper.
 
@@ -63,6 +64,9 @@ A tight 5-seat party ring with **true private hole cards** (never exposed over t
 - `/gmate sync` — Ping your party/raid for Gamble Mate users
 - `/gmate pay` — Open trade with the next player needing deposit or cash-out
 - `/gmate post` — Post the current summary to Party/Raid chat
+- `/gmate stealth` — Toggle Stealth Mode (blocks all Party/Raid chat messages)
+- `/gmate combat` — Toggle Hide & Pause on Combat
+- `/gmate resume` — Force-resume table if stuck paused in combat
 
 ---
 

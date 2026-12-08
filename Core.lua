@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.3.1"
+FG.VERSION = "2.4.0"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -169,6 +169,25 @@ function FG:PlaySound(key)
     if id then
         pcall(PlaySound, id, "SFX")
     end
+end
+
+-- Play authentic Classic WoW FileDataID sound effects (with random variant selection & safe fallback!)
+function FG:PlaySoundFileId(fileIdOrList, fallbackKey)
+    if self.db and self.db.settings and self.db.settings.sounds == false then return end
+    local fid = fileIdOrList
+    if type(fileIdOrList) == "table" and #fileIdOrList > 0 then
+        fid = fileIdOrList[math.random(1, #fileIdOrList)]
+    end
+    if fid and PlaySoundFile then
+        local ok, willPlay = pcall(PlaySoundFile, fid, "SFX")
+        if ok and willPlay then
+            return true
+        end
+    end
+    if fallbackKey then
+        self:PlaySound(fallbackKey)
+    end
+    return false
 end
 
 FG.GAME_ORDER = { "TUG", "BATTLE", "RACE", "DICE", "DEATHROLL", "POKER" }
@@ -540,6 +559,10 @@ function FG:ToggleSimMode(forceState, optionalSize, forceAsPlayer)
         self.simMode = false
         self.simAsPlayer = false
         self._simCharDB = nil
+        if self._simCombatActive then
+            self._simCombatActive = false
+            self:EvaluateCombatState(true)
+        end
         FG:Print(FG.COLORS.ORANGE .. "Solo Simulator Mode OFF.|r Back to live Party/Raid mode.")
     end
     FG:FireCallback("GROUP_CHANGED")
@@ -567,10 +590,7 @@ end
 ---------------------------------------------------------------------
 -- Group Utilities
 ---------------------------------------------------------------------
-function FG:IsInActiveGroup()
-    if self.simMode then
-        return true
-    end
+function FG:IsInRealGroup()
     if IsInRaid and IsInRaid() then
         return true
     end
@@ -578,6 +598,13 @@ function FG:IsInActiveGroup()
         return true
     end
     return false
+end
+
+function FG:IsInActiveGroup()
+    if self.simMode then
+        return true
+    end
+    return self:IsInRealGroup()
 end
 
 function FG:GetGroupType()
@@ -947,6 +974,8 @@ end
 local DB_DEFAULTS = {
     settings = {
         announceChat = true,
+        stealthMode = false,       -- Mute ALL party/raid chat messages (addon comms only)
+        hideOnCombat = false,      -- Auto-hide windows & pause games when you or a member enters combat
         autoFillTrade = true,
         sounds = true,
         lastGame = "TUG",
@@ -1021,12 +1050,198 @@ function FG:GetSetting(key, fallback)
 end
 
 ---------------------------------------------------------------------
+-- Stealth Mode & Hide/Pause on Combat Engine
+---------------------------------------------------------------------
+FG._inCombatState = false
+FG._playerInCombat = false
+FG._combatantName = nil
+FG._combatClearSeq = 0
+FG._combatWatcher = nil
+FG._simCombatActive = false
+
+function FG:IsStealthMode()
+    return self:GetSetting("stealthMode", false) and true or false
+end
+
+function FG:SetStealthMode(enabled, silent)
+    local val = enabled and true or false
+    self:SaveSetting("stealthMode", val)
+    if not silent then
+        if val then
+            self:Print(self.COLORS.BLUE .. "Stealth Mode ON|r — all Party/Raid chat messages are muted (syncs silently via addon comms).")
+        else
+            self:Print(self.COLORS.GOLD .. "Stealth Mode OFF|r — normal chat announcement settings restored.")
+        end
+    end
+    self:FireCallback("SETTINGS_UPDATED")
+    self:FireCallback("STATE_UPDATED")
+end
+
+function FG:IsHideOnCombat()
+    return self:GetSetting("hideOnCombat", false) and true or false
+end
+
+function FG:SetHideOnCombat(enabled, silent)
+    local val = enabled and true or false
+    self:SaveSetting("hideOnCombat", val)
+    self:EnsureCombatWatcher()
+    local prevCombat = self._inCombatState
+    self:EvaluateCombatState(true)
+    if val and self._inCombatState and prevCombat then
+        -- Already in combat when toggled ON: immediately hide & pause!
+        self:FireCallback("COMBAT_STATE_CHANGED", true, self._combatantName)
+    elseif not val then
+        -- Toggled OFF: restore any window that was hidden by combat
+        self:FireCallback("COMBAT_STATE_CHANGED", false, nil)
+    end
+    if not silent then
+        if val then
+            self:Print(self.COLORS.BLUE .. "Hide & Pause on Combat ON|r — windows auto-hide and active games pause whenever you or a member enters combat.")
+        else
+            self:Print(self.COLORS.GOLD .. "Hide & Pause on Combat OFF|r.")
+        end
+    end
+    self:FireCallback("SETTINGS_UPDATED")
+    self:FireCallback("STATE_UPDATED")
+end
+
+function FG:ToggleSimCombat(forceState)
+    if not self.simMode then
+        self:PrintError("Sim Combat test is only available in Simulator Mode (/gmate sim).")
+        return
+    end
+    if forceState ~= nil then
+        self._simCombatActive = forceState and true or false
+    else
+        self._simCombatActive = not self._simCombatActive
+    end
+    self:EvaluateCombatState(true)
+end
+
+-- Detects whether YOU, any table member, or any nearby visible party/raid member is currently in combat.
+function FG:FindGroupCombatant()
+    if self.simMode and self._simCombatActive then
+        return "Thrall Doomhammer-SimBot"
+    end
+    if self._playerInCombat or (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) then
+        return self:GetMyFullName()
+    end
+    if not UnitAffectingCombat or not self:IsInRealGroup() then
+        return nil
+    end
+
+    -- Priority 1: Anyone seated at the active gambling table
+    if self.Games and self.Games:HasActiveSession() and self.Games.state and self.Games.state.players then
+        for i = 1, #self.Games.state.players do
+            local p = self.Games.state.players[i]
+            if p and p.name and not self:IsMe(p.name) then
+                local unit = self:FindGroupUnitByName(p.name)
+                if unit and UnitAffectingCombat(unit) then
+                    return p.name
+                end
+            end
+        end
+    end
+
+    -- Priority 2: Any nearby visible party/raid member (catches tank pulling trash/boss before raid combat ticks!)
+    if IsInRaid and IsInRaid() then
+        local n = GetNumGroupMembers and GetNumGroupMembers() or 0
+        for i = 1, n do
+            local u = "raid" .. i
+            if UnitExists(u) and not UnitIsUnit(u, "player") and (not UnitIsVisible or UnitIsVisible(u)) and UnitAffectingCombat(u) then
+                local nm = self:NormalizeName(GetUnitName and GetUnitName(u, true) or UnitName(u))
+                if nm then return nm end
+            end
+        end
+    elseif IsInGroup and IsInGroup() then
+        local n = GetNumSubgroupMembers and GetNumSubgroupMembers() or 4
+        for i = 1, n do
+            local u = "party" .. i
+            if UnitExists(u) and (not UnitIsVisible or UnitIsVisible(u)) and UnitAffectingCombat(u) then
+                local nm = self:NormalizeName(GetUnitName and GetUnitName(u, true) or UnitName(u))
+                if nm then return nm end
+            end
+        end
+    end
+    return nil
+end
+
+function FG:IsAnyMemberInCombat()
+    return self._inCombatState and true or false, self._combatantName
+end
+
+function FG:EvaluateCombatState(immediate)
+    local who = self:FindGroupCombatant()
+    local nowInCombat = (who ~= nil)
+    if nowInCombat then
+        self._combatClearSeq = (self._combatClearSeq or 0) + 1
+        local was = self._inCombatState
+        self._inCombatState = true
+        self._combatantName = who
+        if not was then
+            self:EnsureCombatWatcher()
+            self:FireCallback("COMBAT_STATE_CHANGED", true, who)
+        end
+    else
+        if self._inCombatState then
+            if immediate then
+                self._combatClearSeq = (self._combatClearSeq or 0) + 1
+                self._inCombatState = false
+                self._combatantName = nil
+                self:FireCallback("COMBAT_STATE_CHANGED", false, nil)
+                self:EnsureCombatWatcher()
+            else
+                -- Brief 0.45s debounce prevents flicker during feign-death / chain-pull drops
+                local seq = (self._combatClearSeq or 0) + 1
+                self._combatClearSeq = seq
+                self:After(0.45, function()
+                    if self._combatClearSeq ~= seq then return end
+                    if self:FindGroupCombatant() ~= nil then return end
+                    if self._inCombatState then
+                        self._inCombatState = false
+                        self._combatantName = nil
+                        self:FireCallback("COMBAT_STATE_CHANGED", false, nil)
+                        self:EnsureCombatWatcher()
+                    end
+                end)
+            end
+        end
+    end
+end
+
+function FG:EnsureCombatWatcher()
+    local need = self:IsHideOnCombat() or self._inCombatState
+    if need then
+        if not self._combatWatcher then
+            self._combatWatcher = self:NewTicker(0.50, function()
+                if not self:IsHideOnCombat() and not self._inCombatState then
+                    if self._combatWatcher and self._combatWatcher.Cancel then
+                        self._combatWatcher:Cancel()
+                    end
+                    self._combatWatcher = nil
+                    return
+                end
+                self:EvaluateCombatState(false)
+            end)
+        end
+    else
+        if self._combatWatcher and self._combatWatcher.Cancel then
+            self._combatWatcher:Cancel()
+        end
+        self._combatWatcher = nil
+    end
+end
+
+---------------------------------------------------------------------
 -- Core Addon Lifecycle Frame
 ---------------------------------------------------------------------
 local coreFrame = CreateFrame("Frame", "GambleMateCoreFrame")
 coreFrame:RegisterEvent("ADDON_LOADED")
 coreFrame:RegisterEvent("PLAYER_LOGIN")
 coreFrame:RegisterEvent("GROUP_ROSTER_UPDATE")
+coreFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
+coreFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
+coreFrame:RegisterEvent("UNIT_FLAGS")
 
 coreFrame:SetScript("OnEvent", function(_, event, arg1)
     if event == "ADDON_LOADED" and arg1 == ADDON_NAME then
@@ -1038,8 +1253,11 @@ coreFrame:SetScript("OnEvent", function(_, event, arg1)
         if FG.UI_Main and FG.UI_Main.Init then FG.UI_Main:Init() end
         if FG.UI_Stats and FG.UI_Stats.Init then FG.UI_Stats:Init() end
         if FG.UI_Minimap and FG.UI_Minimap.Init then FG.UI_Minimap:Init() end
+        FG:EnsureCombatWatcher()
         FG:Print("v" .. FG.VERSION .. " loaded! Type " .. FG.COLORS.BLUE .. "/gmate|r to open the table or " .. FG.COLORS.BLUE .. "/gmate stats|r for your ledger.")
     elseif event == "PLAYER_LOGIN" then
+        FG:EnsureCombatWatcher()
+        FG:EvaluateCombatState(true)
         if FG.Comm and FG.Comm.PingGroup then
             FG:After(2, function()
                 if FG:IsInActiveGroup() then
@@ -1049,6 +1267,19 @@ coreFrame:SetScript("OnEvent", function(_, event, arg1)
         end
     elseif event == "GROUP_ROSTER_UPDATE" then
         FG:FireCallback("GROUP_CHANGED")
+        FG:EvaluateCombatState(false)
+    elseif event == "PLAYER_REGEN_DISABLED" then
+        FG._playerInCombat = true
+        FG:EvaluateCombatState(false)
+    elseif event == "PLAYER_REGEN_ENABLED" then
+        FG._playerInCombat = false
+        FG:EvaluateCombatState(false)
+    elseif event == "UNIT_FLAGS" then
+        if arg1 == "player" or (type(arg1) == "string" and (arg1:sub(1, 5) == "party" or arg1:sub(1, 4) == "raid")) then
+            if FG:IsHideOnCombat() or FG._inCombatState then
+                FG:EvaluateCombatState(false)
+            end
+        end
     end
 end)
 
@@ -1076,6 +1307,14 @@ SlashCmdList["GAMBLEMATE"] = function(input)
         if FG.Trade then FG.Trade:TradeNextPending() end
     elseif cmd == "chat" or cmd == "post" then
         if FG.Games then FG.Games:AnnounceSummary() end
+    elseif cmd == "stealth" or cmd == "silent" then
+        FG:SetStealthMode(not FG:IsStealthMode())
+    elseif cmd == "combat" or cmd == "hidecombat" then
+        FG:SetHideOnCombat(not FG:IsHideOnCombat())
+    elseif cmd == "resume" or cmd == "unpause" then
+        if FG.Games then FG.Games:ForceResumeCombat() end
+    elseif cmd == "simcombat" then
+        FG:ToggleSimCombat()
     elseif cmd == "sim" or cmd == "test" or cmd == "solo" then
         local arg = (input or ""):match("^%s*%S+%s+(%d+)")
         local sz = arg and tonumber(arg) or nil
@@ -1098,5 +1337,8 @@ SlashCmdList["GAMBLEMATE"] = function(input)
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate sync|r - Ping & sync with group members")
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate pay|r - Open trade with next winner / host")
         FG:Print("  " .. FG.COLORS.BLUE .. "/gmate post|r - Post current payout summary to Party/Raid chat")
+        FG:Print("  " .. FG.COLORS.BLUE .. "/gmate stealth|r - Toggle Stealth Mode (mutes all Party/Raid chat)")
+        FG:Print("  " .. FG.COLORS.BLUE .. "/gmate combat|r - Toggle Hide & Pause on Combat")
+        FG:Print("  " .. FG.COLORS.BLUE .. "/gmate resume|r - Force-resume table if stuck paused in combat")
     end
 end

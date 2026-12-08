@@ -45,18 +45,18 @@ Games.BATTLE_MATCHUPS = {
             name = "Hogger", color = "|cFFFF5544", displayId = 384, camScale = 0.86, posZ = -0.05,
             icon = "Interface\\Icons\\INV_Misc_MonsterClaw_04", verbs = { "claws", "mauls", "gnaws" },
             abilities = {
-                { name = "Ravage",         icon = "Interface\\Icons\\Ability_Gouge",            kind = "MELEE",      anim = 16, color = { 1.00, 0.36, 0.28 }, verb = "ravages",                      impactModel = 165737, impactScale = 1.25 },
-                { name = "Headbutt",       icon = "Interface\\Icons\\Ability_Warrior_Charge",   kind = "MELEE",      anim = 16, color = { 1.00, 0.56, 0.22 }, verb = "headbutts",                    impactModel = 166890, impactScale = 1.25 },
-                { name = "Elwynn Rampage", icon = "Interface\\Icons\\Ability_Racial_BloodRage", kind = "BURST",      anim = 16, color = { 1.00, 0.24, 0.20 }, verb = "unleashes Elwynn Rampage on",  castModel = 165725, impactModel = 165665, impactScale = 1.15 },
+                { name = "Ravage",         icon = "Interface\\Icons\\Ability_Gouge",            kind = "MELEE",      anim = 16, color = { 1.00, 0.36, 0.28 }, verb = "ravages",                      impactModel = 165737, impactScale = 1.25, castSound = 567835, impactSound = { 568003, 567621 }, critSound = 567619 },
+                { name = "Headbutt",       icon = "Interface\\Icons\\Ability_Warrior_Charge",   kind = "MELEE",      anim = 16, color = { 1.00, 0.56, 0.22 }, verb = "headbutts",                    impactModel = 166890, impactScale = 1.25, castSound = 567836, impactSound = { 567788, 567803 }, critSound = 567787 },
+                { name = "Elwynn Rampage", icon = "Interface\\Icons\\Ability_Racial_BloodRage", kind = "BURST",      anim = 16, color = { 1.00, 0.24, 0.20 }, verb = "unleashes Elwynn Rampage on",  castModel = 165725, impactModel = 165665, impactScale = 1.15, castSound = { 550351, 550344, 550341 }, impactSound = 568519, critSound = 568519 },
             },
         },
         f2 = {
             name = "Murloc", color = "|cFF44AAFF", displayId = 617, camScale = 0.86, posZ = -0.02,
             icon = "Interface\\Icons\\INV_Misc_MonsterHead_02", verbs = { "mrgl-slaps", "spears", "bites" },
             abilities = {
-                { name = "Tide Spear",      icon = "Interface\\Icons\\INV_Spear_04",            kind = "MELEE",      anim = 16, color = { 0.32, 0.74, 1.00 }, verb = "skewers",                      impactModel = 165798, impactScale = 1.25 },
-                { name = "Water Bolt",      icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", kind = "PROJECTILE", anim = 51, color = { 0.40, 0.84, 1.00 }, verb = "hurls Water Bolt at",          castModel = 166378, projModel = 167174, projScale = 1.15, impactModel = 166368, impactScale = 1.25 },
-                { name = "Mrglglgl Frenzy", icon = "Interface\\Icons\\Spell_Frost_FrostNova",   kind = "BURST",      anim = 16, color = { 0.28, 0.80, 1.00 }, verb = "unleashes Mrglglgl Frenzy on", castModel = 166378, impactModel = 166210, impactScale = 1.55 },
+                { name = "Tide Spear",      icon = "Interface\\Icons\\INV_Spear_04",            kind = "MELEE",      anim = 16, color = { 0.32, 0.74, 1.00 }, verb = "skewers",                      impactModel = 165798, impactScale = 1.25, castSound = 567835, impactSound = { 567621, 567620 }, critSound = 567619 },
+                { name = "Water Bolt",      icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", kind = "PROJECTILE", anim = 51, color = { 0.40, 0.84, 1.00 }, verb = "hurls Water Bolt at",          castModel = 166378, projModel = 167174, projScale = 1.15, impactModel = 166368, impactScale = 1.25, castSound = 568220, impactSound = { 568542, 568843 }, critSound = 569378 },
+                { name = "Mrglglgl Frenzy", icon = "Interface\\Icons\\Spell_Frost_FrostNova",   kind = "BURST",      anim = 16, color = { 0.28, 0.80, 1.00 }, verb = "unleashes Mrglglgl Frenzy on", castModel = 166378, impactModel = 166210, impactScale = 1.55, castSound = { 556000, 555997, 555992 }, impactSound = 569378, critSound = 569378 },
             },
         },
     },
@@ -66,18 +66,18 @@ Games.BATTLE_MATCHUPS = {
             name = "Nefarian", color = "|cFFFF6633", displayId = 11380, camScale = 0.90, posZ = -0.08,
             icon = "Interface\\Icons\\INV_Misc_Head_Dragon_01", verbs = { "Shadowflames", "tail-lashes", "cleaves" },
             abilities = {
-                { name = "Dragon Cleave",  icon = "Interface\\Icons\\Ability_Warrior_Cleave",   kind = "MELEE",      anim = 16, color = { 1.00, 0.48, 0.22 }, verb = "cleaves",                      impactModel = 165798, impactScale = 1.25 },
-                { name = "Shadowflame",    icon = "Interface\\Icons\\Spell_Fire_Incinerate",    kind = "PROJECTILE", anim = 51, color = { 0.92, 0.34, 0.88 }, verb = "blasts Shadowflame at",        castModel = 166805, projModel = 166613, projScale = 1.45, impactModel = 166614, impactScale = 1.30 },
-                { name = "Bellowing Roar", icon = "Interface\\Icons\\Spell_Shadow_DeathScream", kind = "BURST",      anim = 51, color = { 0.82, 0.30, 1.00 }, verb = "shatters with Bellowing Roar", castModel = 166805, impactModel = 166065, impactScale = 1.20 },
+                { name = "Dragon Cleave",  icon = "Interface\\Icons\\Ability_Warrior_Cleave",   kind = "MELEE",      anim = 16, color = { 1.00, 0.48, 0.22 }, verb = "cleaves",                      impactModel = 165798, impactScale = 1.25, castSound = 567836, impactSound = 568227, critSound = 567894 },
+                { name = "Shadowflame",    icon = "Interface\\Icons\\Spell_Fire_Incinerate",    kind = "PROJECTILE", anim = 51, color = { 0.92, 0.34, 0.88 }, verb = "blasts Shadowflame at",        castModel = 166805, projModel = 166613, projScale = 1.45, impactModel = 166614, impactScale = 1.30, castSound = 569609, impactSound = 568641, critSound = 568641 },
+                { name = "Bellowing Roar", icon = "Interface\\Icons\\Spell_Shadow_DeathScream", kind = "BURST",      anim = 51, color = { 0.82, 0.30, 1.00 }, verb = "shatters with Bellowing Roar", castModel = 166805, impactModel = 166065, impactScale = 1.20, castSound = 547618, impactSound = 567950, critSound = 567950 },
             },
         },
         f2 = {
             name = "Onyxia", color = "|cFFCC66FF", displayId = 8570, camScale = 0.88, posZ = -0.08,
             icon = "Interface\\Icons\\INV_Misc_Head_Dragon_Black", verbs = { "deep-breaths", "wing-buffets", "rends" },
             abilities = {
-                { name = "Wing Buffet", icon = "Interface\\Icons\\Ability_ThunderClap",   kind = "MELEE",      anim = 16, color = { 0.82, 0.48, 1.00 }, verb = "buffets",                     impactModel = 167120, impactScale = 1.50 },
-                { name = "Fireball",    icon = "Interface\\Icons\\Spell_Fire_Fireball02", kind = "PROJECTILE", anim = 51, color = { 1.00, 0.52, 0.16 }, verb = "launches Fireball at",        castModel = 166011, projModel = 166128, projScale = 1.20, impactModel = 166118, impactScale = 1.25 },
-                { name = "Deep Breath", icon = "Interface\\Icons\\Spell_Fire_Fireball",   kind = "PROJECTILE", anim = 51, color = { 1.00, 0.34, 0.12 }, verb = "incinerates with Deep Breath",castModel = 166011, projModel = 165964, projScale = 1.45, impactModel = 166189, impactScale = 1.35 },
+                { name = "Wing Buffet", icon = "Interface\\Icons\\Ability_ThunderClap",   kind = "MELEE",      anim = 16, color = { 0.82, 0.48, 1.00 }, verb = "buffets",                     impactModel = 167120, impactScale = 1.50, castSound = 567836, impactSound = 569222, critSound = 569222 },
+                { name = "Fireball",    icon = "Interface\\Icons\\Spell_Fire_Fireball02", kind = "PROJECTILE", anim = 51, color = { 1.00, 0.52, 0.16 }, verb = "launches Fireball at",        castModel = 166011, projModel = 166128, projScale = 1.20, impactModel = 166118, impactScale = 1.25, castSound = 568462, impactSound = { 568461, 568429 }, critSound = 569449 },
+                { name = "Deep Breath", icon = "Interface\\Icons\\Spell_Fire_Fireball",   kind = "PROJECTILE", anim = 51, color = { 1.00, 0.34, 0.12 }, verb = "incinerates with Deep Breath",castModel = 166011, projModel = 165964, projScale = 1.45, impactModel = 166189, impactScale = 1.35, castSound = 568212, impactSound = 568641, critSound = 568641 },
             },
         },
     },
@@ -87,18 +87,18 @@ Games.BATTLE_MATCHUPS = {
             name = "Baron Geddon", color = "|cFFFF7722", displayId = 12129, camScale = 0.92, posZ = -0.04,
             icon = "Interface\\Icons\\Spell_Fire_LavaSpawn", verbs = { "Living-Bombs", "Infernos", "ignites" },
             abilities = {
-                { name = "Ignite Mana", icon = "Interface\\Icons\\Spell_Fire_FlameBolt",    kind = "PROJECTILE", anim = 51, color = { 1.00, 0.56, 0.18 }, verb = "ignites",                    castModel = 166011, projModel = 166128, projScale = 1.15, impactModel = 166186, impactScale = 1.25 },
-                { name = "Inferno",     icon = "Interface\\Icons\\Spell_Fire_SelfDestruct", kind = "BURST",      anim = 53, color = { 1.00, 0.40, 0.12 }, verb = "scorches with Inferno",      castModel = 166011, impactModel = 166675, impactScale = 1.65 },
-                { name = "Living Bomb", icon = "Interface\\Icons\\Spell_Fire_LavaSpawn",    kind = "PROJECTILE", anim = 51, color = { 1.00, 0.26, 0.10 }, verb = "detonates Living Bomb on",   castModel = 166011, projModel = 166674, projScale = 1.25, impactModel = 165813, impactScale = 1.25 },
+                { name = "Ignite Mana", icon = "Interface\\Icons\\Spell_Fire_FlameBolt",    kind = "PROJECTILE", anim = 51, color = { 1.00, 0.56, 0.18 }, verb = "ignites",                    castModel = 166011, projModel = 166128, projScale = 1.15, impactModel = 166186, impactScale = 1.25, castSound = 568462, impactSound = 569153, critSound = 569449 },
+                { name = "Inferno",     icon = "Interface\\Icons\\Spell_Fire_SelfDestruct", kind = "BURST",      anim = 53, color = { 1.00, 0.40, 0.12 }, verb = "scorches with Inferno",      castModel = 166011, impactModel = 166675, impactScale = 1.65, castSound = 568212, impactSound = 568641, critSound = 568641 },
+                { name = "Living Bomb", icon = "Interface\\Icons\\Spell_Fire_LavaSpawn",    kind = "PROJECTILE", anim = 51, color = { 1.00, 0.26, 0.10 }, verb = "detonates Living Bomb on",   castModel = 166011, projModel = 166674, projScale = 1.25, impactModel = 165813, impactScale = 1.25, castSound = 568212, impactSound = 569449, critSound = 568641 },
             },
         },
         f2 = {
             name = "Patchwerk", color = "|cFF66DD55", displayId = 16174, camScale = 0.94, posZ = -0.05,
             icon = "Interface\\Icons\\Ability_Warrior_SavageBlow", verbs = { "Hateful-Strikes", "cleaves", "smashes" },
             abilities = {
-                { name = "Cleaver Smash",  icon = "Interface\\Icons\\Ability_Warrior_Cleave",     kind = "MELEE", anim = 16, color = { 0.42, 0.88, 0.38 }, verb = "smashes",                  impactModel = 165798, impactScale = 1.25 },
-                { name = "Hateful Strike", icon = "Interface\\Icons\\Ability_Warrior_SavageBlow", kind = "MELEE", anim = 16, color = { 0.56, 0.96, 0.34 }, verb = "lands Hateful Strike on",  impactModel = 166890, impactScale = 1.25 },
-                { name = "Frenzy Slam",    icon = "Interface\\Icons\\Spell_Shadow_UnholyFrenzy",  kind = "BURST", anim = 16, color = { 0.36, 0.96, 0.42 }, verb = "crushes with Frenzy Slam", castModel = 165725, impactModel = 165738, impactScale = 1.25 },
+                { name = "Cleaver Smash",  icon = "Interface\\Icons\\Ability_Warrior_Cleave",     kind = "MELEE", anim = 16, color = { 0.42, 0.88, 0.38 }, verb = "smashes",                  impactModel = 165798, impactScale = 1.25, castSound = 567836, impactSound = { 567645, 568227 }, critSound = 567647 },
+                { name = "Hateful Strike", icon = "Interface\\Icons\\Ability_Warrior_SavageBlow", kind = "MELEE", anim = 16, color = { 0.56, 0.96, 0.34 }, verb = "lands Hateful Strike on",  impactModel = 166890, impactScale = 1.25, castSound = 567836, impactSound = 567787, critSound = 567787 },
+                { name = "Frenzy Slam",    icon = "Interface\\Icons\\Spell_Shadow_UnholyFrenzy",  kind = "BURST", anim = 16, color = { 0.36, 0.96, 0.42 }, verb = "crushes with Frenzy Slam", castModel = 165725, impactModel = 165738, impactScale = 1.25, castSound = 568028, impactSound = 569222, critSound = 569222 },
             },
         },
     },
@@ -108,18 +108,18 @@ Games.BATTLE_MATCHUPS = {
             name = "Thrall", color = "|cFFFF4444", displayId = 4527, camScale = 0.88, posZ = -0.05,
             icon = "Interface\\Icons\\INV_BannerPVP_01", verbs = { "Doomhammers", "Lightning-strikes", "cleaves" },
             abilities = {
-                { name = "Doomhammer",      icon = "Interface\\Icons\\Ability_Warrior_SavageBlow",  kind = "MELEE",      anim = 16, color = { 1.00, 0.40, 0.28 }, verb = "slams Doomhammer into",   impactModel = 166890, impactScale = 1.25 },
-                { name = "Chain Lightning", icon = "Interface\\Icons\\Spell_Nature_ChainLightning", kind = "PROJECTILE", anim = 51, color = { 0.46, 0.84, 1.00 }, verb = "zaps with Chain Lightning",castModel = 166488, projModel = 166497, projScale = 1.25, impactModel = 165780, impactScale = 1.25 },
-                { name = "Feral Spirit",    icon = "Interface\\Icons\\Spell_Nature_SpiritWolf",     kind = "BURST",      anim = 53, color = { 1.00, 0.68, 0.22 }, verb = "unleashes Feral Spirit on",castModel = 166488, impactModel = 165619, impactScale = 1.20 },
+                { name = "Doomhammer",      icon = "Interface\\Icons\\Ability_Warrior_SavageBlow",  kind = "MELEE",      anim = 16, color = { 1.00, 0.40, 0.28 }, verb = "slams Doomhammer into",   impactModel = 166890, impactScale = 1.25, castSound = 567836, impactSound = { 567788, 567801 }, critSound = 567787 },
+                { name = "Chain Lightning", icon = "Interface\\Icons\\Spell_Nature_ChainLightning", kind = "PROJECTILE", anim = 51, color = { 0.46, 0.84, 1.00 }, verb = "zaps with Chain Lightning",castModel = 166488, projModel = 166497, projScale = 1.25, impactModel = 165780, impactScale = 1.25, castSound = 568291, impactSound = 568516, critSound = 568516 },
+                { name = "Feral Spirit",    icon = "Interface\\Icons\\Spell_Nature_SpiritWolf",     kind = "BURST",      anim = 53, color = { 1.00, 0.68, 0.22 }, verb = "unleashes Feral Spirit on",castModel = 166488, impactModel = 165619, impactScale = 1.20, castSound = { 564215, 564222, 564229 }, impactSound = 569708, critSound = 569708 },
             },
         },
         f2 = {
             name = "Bolvar", color = "|cFF5599FF", displayId = 5566, camScale = 0.88, posZ = -0.05,
             icon = "Interface\\Icons\\INV_BannerPVP_02", verbs = { "smites", "shield-slams", "judges" },
             abilities = {
-                { name = "Crusader Strike", icon = "Interface\\Icons\\Spell_Holy_SealOfMight", kind = "MELEE",      anim = 16, color = { 1.00, 0.86, 0.36 }, verb = "strikes",                    impactModel = 166325, impactScale = 1.25 },
-                { name = "Holy Smite",      icon = "Interface\\Icons\\Spell_Holy_HolySmite",   kind = "PROJECTILE", anim = 51, color = { 1.00, 0.92, 0.46 }, verb = "smites with Holy Light",     castModel = 166334, projModel = 166333, projScale = 1.20, impactModel = 166328, impactScale = 1.25 },
-                { name = "Avenging Wrath",  icon = "Interface\\Icons\\Spell_Holy_InnerFire",   kind = "BURST",      anim = 53, color = { 1.00, 0.84, 0.22 }, verb = "judges with Avenging Wrath", castModel = 166334, impactModel = 166782, impactScale = 1.30 },
+                { name = "Crusader Strike", icon = "Interface\\Icons\\Spell_Holy_SealOfMight", kind = "MELEE",      anim = 16, color = { 1.00, 0.86, 0.36 }, verb = "strikes",                    impactModel = 166325, impactScale = 1.25, castSound = 567836, impactSound = 568504, critSound = 567894 },
+                { name = "Holy Smite",      icon = "Interface\\Icons\\Spell_Holy_HolySmite",   kind = "PROJECTILE", anim = 51, color = { 1.00, 0.92, 0.46 }, verb = "smites with Holy Light",     castModel = 166334, projModel = 166333, projScale = 1.20, impactModel = 166328, impactScale = 1.25, castSound = 568371, impactSound = 569402, critSound = 569402 },
+                { name = "Avenging Wrath",  icon = "Interface\\Icons\\Spell_Holy_InnerFire",   kind = "BURST",      anim = 53, color = { 1.00, 0.84, 0.22 }, verb = "judges with Avenging Wrath", castModel = 166334, impactModel = 166782, impactScale = 1.30, castSound = 568440, impactSound = 568274, critSound = 569402 },
             },
         },
     },
@@ -129,18 +129,18 @@ Games.BATTLE_MATCHUPS = {
             name = "Kel'Thuzad", color = "|cFF99CCFF", displayId = 15945, camScale = 0.92, posZ = -0.04,
             icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", verbs = { "Frostbolts", "Shadow-Fissures", "chills" },
             abilities = {
-                { name = "Frostbolt",      icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", kind = "PROJECTILE", anim = 51, color = { 0.46, 0.84, 1.00 }, verb = "hurls Frostbolt at",          castModel = 166378, projModel = 166377, projScale = 1.20, impactModel = 166371, impactScale = 1.25 },
-                { name = "Shadow Bolt",    icon = "Interface\\Icons\\Spell_Shadow_ShadowBolt", kind = "PROJECTILE", anim = 51, color = { 0.74, 0.40, 1.00 }, verb = "blasts Shadow Bolt at",       castModel = 166805, projModel = 165891, projScale = 1.20, impactModel = 166799, impactScale = 1.25 },
-                { name = "Shadow Fissure", icon = "Interface\\Icons\\Spell_Frost_IceStorm",    kind = "BURST",      anim = 53, color = { 0.68, 0.46, 1.00 }, verb = "shatters with Shadow Fissure",castModel = 166805, impactModel = 166791, impactScale = 1.45 },
+                { name = "Frostbolt",      icon = "Interface\\Icons\\Spell_Frost_FrostBolt02", kind = "PROJECTILE", anim = 51, color = { 0.46, 0.84, 1.00 }, verb = "hurls Frostbolt at",          castModel = 166378, projModel = 166377, projScale = 1.20, impactModel = 166371, impactScale = 1.25, castSound = 568220, impactSound = { 568542, 568493 }, critSound = 569378 },
+                { name = "Shadow Bolt",    icon = "Interface\\Icons\\Spell_Shadow_ShadowBolt", kind = "PROJECTILE", anim = 51, color = { 0.74, 0.40, 1.00 }, verb = "blasts Shadow Bolt at",       castModel = 166805, projModel = 165891, projScale = 1.20, impactModel = 166799, impactScale = 1.25, castSound = 568426, impactSound = 568670, critSound = 568670 },
+                { name = "Shadow Fissure", icon = "Interface\\Icons\\Spell_Frost_IceStorm",    kind = "BURST",      anim = 53, color = { 0.68, 0.46, 1.00 }, verb = "shatters with Shadow Fissure",castModel = 166805, impactModel = 166791, impactScale = 1.45, castSound = 553978, impactSound = 567950, critSound = 567950 },
             },
         },
         f2 = {
             name = "Jaina", color = "|cFF69CCF0", displayId = 2970, camScale = 0.86, posZ = -0.05,
             icon = "Interface\\Icons\\Spell_Fire_FlameBolt", verbs = { "Blizzards", "Arcane-blasts", "Pyroblasts" },
             abilities = {
-                { name = "Fireball",        icon = "Interface\\Icons\\Spell_Fire_FlameBolt",  kind = "PROJECTILE", anim = 51, color = { 1.00, 0.52, 0.20 }, verb = "casts Fireball at",         castModel = 166011, projModel = 166128, projScale = 1.20, impactModel = 166119, impactScale = 1.25 },
-                { name = "Arcane Missiles", icon = "Interface\\Icons\\Spell_Nature_StarFall", kind = "PROJECTILE", anim = 51, color = { 0.74, 0.54, 1.00 }, verb = "fires Arcane Missiles at",  castModel = 166805, projModel = 165573, projScale = 1.20, impactModel = 165578, impactScale = 1.25 },
-                { name = "Blizzard",        icon = "Interface\\Icons\\Spell_Frost_IceStorm",  kind = "BURST",      anim = 53, color = { 0.44, 0.86, 1.00 }, verb = "calls Blizzard upon",       castModel = 166378, impactModel = 165716, impactScale = 1.50 },
+                { name = "Fireball",        icon = "Interface\\Icons\\Spell_Fire_FlameBolt",  kind = "PROJECTILE", anim = 51, color = { 1.00, 0.52, 0.20 }, verb = "casts Fireball at",         castModel = 166011, projModel = 166128, projScale = 1.20, impactModel = 166119, impactScale = 1.25, castSound = 568462, impactSound = { 568461, 568429 }, critSound = 569449 },
+                { name = "Arcane Missiles", icon = "Interface\\Icons\\Spell_Nature_StarFall", kind = "PROJECTILE", anim = 51, color = { 0.74, 0.54, 1.00 }, verb = "fires Arcane Missiles at",  castModel = 166805, projModel = 165573, projScale = 1.20, impactModel = 165578, impactScale = 1.25, castSound = 568054, impactSound = { 569631, 569565, 569554 }, critSound = 568678 },
+                { name = "Blizzard",        icon = "Interface\\Icons\\Spell_Frost_IceStorm",  kind = "BURST",      anim = 53, color = { 0.44, 0.86, 1.00 }, verb = "calls Blizzard upon",       castModel = 166378, impactModel = 165716, impactScale = 1.50, castSound = 568220, impactSound = 569378, critSound = 569378 },
             },
         },
     },
@@ -1075,6 +1075,8 @@ function Games:CreateEmptyState()
         pvpRakePct = FG:GetSetting("pvpRakePct", 0),
         rakeCopper = 0,
         potCopper = 0,
+        paused = false,
+        pausedBy = "",
         summaryLines = {},
         ledgerRecorded = false,
     }
@@ -1087,6 +1089,9 @@ Games._lastAcceptedRev = 0
 Games._myPrivatePokerHand = nil -- { tableId, sessionId, cards = { ... } }
 Games._hostDisconnectPending = false
 Games._localAgreedMaxCopper = 0
+Games._pausableTimers = {}
+Games._remoteCombatants = {}
+Games._combatOverride = false
 
 Games.cashoutRequests = {} -- [fullName] = timestamp (priority queue from inbound whispers!)
 Games.closingCashoutMode = false
@@ -1161,6 +1166,30 @@ function Games:Init()
 
     FG.Comm:RegisterHandler("TUG_SYNC", function(sender, payload)
         self:OnReceiveTugSync(sender, payload)
+    end)
+
+    FG.Comm:RegisterHandler("PAUSE", function(sender, payload)
+        self:OnReceivePause(sender, payload)
+    end)
+
+    FG.Comm:RegisterHandler("COMBAT", function(sender, payload)
+        if self:IsHost() then self:OnReceiveMemberCombat(sender, payload) end
+    end)
+
+    FG:RegisterCallback("COMBAT_STATE_CHANGED", function(inCombat, who)
+        if not self:HasActiveSession() then return end
+        if self:IsAuthority() then
+            self:UpdateCombatPauseState()
+        elseif FG:IsHideOnCombat() and not FG.simMode then
+            -- Inform Host when we enter/leave combat so Host can pause even if out of range
+            FG.Comm:Send("COMBAT", inCombat and "1" or "0")
+        end
+    end)
+
+    FG:RegisterCallback("SETTINGS_UPDATED", function()
+        if self:HasActiveSession() and self:IsAuthority() then
+            self:UpdateCombatPauseState()
+        end
     end)
 
     FG.Comm:RegisterHandler("HOST_END", function(sender, payload)
@@ -1286,6 +1315,9 @@ end
 
 function Games:ResetLocalState()
     self:StopTugTimers()
+    self:CancelAllPausableTimers()
+    self._remoteCombatants = {}
+    self._combatOverride = false
     local prevBet = (self.state and self.state.betCopper) or FG:GetSetting("defaultBetCopper", 100000)
     local prevGame = (self.state and self.state.game) or FG:GetSetting("lastGame", FG.GAMES.TUG)
     if not FG:IsActiveGame(prevGame) then prevGame = FG.GAMES.TUG end
@@ -1297,6 +1329,167 @@ function Games:ResetLocalState()
     self._lastAcceptedRev = 0
     self._myPrivatePokerHand = nil
     self._localAgreedMaxCopper = 0
+end
+
+---------------------------------------------------------------------
+-- Combat Pause Engine & Pausable Game Timers
+---------------------------------------------------------------------
+function Games:IsCombatPaused()
+    return self.state and self.state.paused and true or false
+end
+
+function Games:CancelPausableTimer(key)
+    local entry = self._pausableTimers and self._pausableTimers[key]
+    if entry then
+        if entry.ticker and entry.ticker.Cancel then
+            entry.ticker:Cancel()
+        end
+        self._pausableTimers[key] = nil
+    end
+end
+
+function Games:CancelAllPausableTimers()
+    if not self._pausableTimers then return end
+    for k, entry in pairs(self._pausableTimers) do
+        if entry and entry.ticker and entry.ticker.Cancel then
+            entry.ticker:Cancel()
+        end
+        self._pausableTimers[k] = nil
+    end
+end
+
+function Games:SchedulePausableAfter(key, delaySec, fn)
+    self._pausableTimers = self._pausableTimers or {}
+    self:CancelPausableTimer(key)
+    local remaining = tonumber(delaySec) or 0
+    if remaining <= 0 then
+        if not self:IsCombatPaused() then
+            fn()
+            return
+        end
+        remaining = 0.05
+    end
+    local step = 0.10
+    local entry = { remaining = remaining }
+    entry.ticker = FG:NewTicker(step, function()
+        if self._pausableTimers[key] ~= entry then
+            if entry.ticker and entry.ticker.Cancel then entry.ticker:Cancel() end
+            return
+        end
+        if self:IsCombatPaused() then
+            return
+        end
+        entry.remaining = entry.remaining - step
+        if entry.remaining <= 0 then
+            if entry.ticker and entry.ticker.Cancel then entry.ticker:Cancel() end
+            self._pausableTimers[key] = nil
+            fn()
+        end
+    end)
+    if not entry.ticker then
+        -- Fallback when C_Timer is unavailable
+        FG:After(remaining, fn)
+        return
+    end
+    self._pausableTimers[key] = entry
+end
+
+function Games:BroadcastPauseState()
+    if not self:IsAuthority() or not self.state then return end
+    local payload = (self.state.paused and "1" or "0") .. "|" .. FG:EscapeField(self.state.pausedBy or "")
+    if not FG.simMode then
+        FG.Comm:Send("PAUSE", payload)
+    end
+end
+
+function Games:OnReceivePause(sender, payload)
+    if self:IsAuthority() then return end
+    if not self.state or not self.state.host or FG:NormalizeName(sender) ~= self.state.host then return end
+    local parts = FG:Split(tostring(payload or ""), "|")
+    local want = (parts[1] == "1")
+    local who = FG:UnescapeField(parts[2] or "")
+    local changed = (self.state.paused ~= want) or (self.state.pausedBy ~= who)
+    self.state.paused = want
+    self.state.pausedBy = want and who or ""
+    if changed then
+        FG:FireCallback("COMBAT_PAUSE_CHANGED", want, self.state.pausedBy)
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function Games:OnReceiveMemberCombat(sender, payload)
+    if not self:IsAuthority() or not self:HasActiveSession() then return end
+    local norm = FG:NormalizeName(sender)
+    if not norm or not self:GetPlayerEntry(norm) then return end
+    self._remoteCombatants = self._remoteCombatants or {}
+    if tostring(payload or "") == "1" then
+        self._remoteCombatants[norm] = true
+    else
+        self._remoteCombatants[norm] = nil
+    end
+    self:UpdateCombatPauseState()
+end
+
+function Games:UpdateCombatPauseState()
+    if not self:IsAuthority() or not self:HasActiveSession() then return end
+    local combatant = nil
+
+    -- Local combat detection (active when Host has Hide & Pause on Combat enabled)
+    if FG:IsHideOnCombat() then
+        local inC, who = FG:IsAnyMemberInCombat()
+        if inC then combatant = who or FG:GetMyFullName() end
+    end
+
+    -- Remote table member combat report (any player at the table with Hide & Pause enabled)
+    if not combatant and self._remoteCombatants then
+        for nm, active in pairs(self._remoteCombatants) do
+            if active and self:GetPlayerEntry(nm) then
+                combatant = nm
+                break
+            end
+        end
+    end
+
+    -- If nobody is in combat anymore, clear any Host manual override automatically
+    if not combatant then
+        self._combatOverride = false
+    elseif self._combatOverride then
+        combatant = nil
+    end
+
+    local wantPause = (combatant ~= nil)
+    local wantBy = wantPause and combatant or ""
+    if self.state.paused ~= wantPause or self.state.pausedBy ~= wantBy then
+        self.state.paused = wantPause
+        self.state.pausedBy = wantBy
+        self:BroadcastPauseState()
+        FG:FireCallback("COMBAT_PAUSE_CHANGED", wantPause, wantBy)
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
+
+function Games:ForceResumeCombat()
+    if not self:HasActiveSession() then return end
+    if not self:IsAuthority() then
+        FG:PrintError("Only the table Host can force-resume a combat pause.")
+        return
+    end
+    self._combatOverride = true
+    self._remoteCombatants = {}
+    if FG.simMode and FG._simCombatActive then
+        FG._simCombatActive = false
+        FG:EvaluateCombatState(true)
+    end
+    if self.state.paused then
+        self.state.paused = false
+        self.state.pausedBy = ""
+        self:BroadcastPauseState()
+        FG:Print(FG.COLORS.GREEN .. "Table force-resumed by Host.|r")
+        FG:FireCallback("COMBAT_PAUSE_CHANGED", false, "")
+        FG:FireCallback("STATE_UPDATED")
+    else
+        FG:Print("Table is not currently paused.")
+    end
 end
 
 function Games:HasActiveSession()
@@ -2205,7 +2398,7 @@ function Games:CheckAutoStartFromLobbyVotes()
 
     local sid = self.state.sessionId
     self._autoContinuePending = true
-    FG:After(1.1, function()
+    self:SchedulePausableAfter("auto_start", 1.1, function()
         self._autoContinuePending = false
         if self:IsAuthority() and self.state and self.state.phase == FG.PHASE.LOBBY and self.state.sessionId == sid and not self.closingCashoutMode then
             if self:CanStartRound() then
@@ -2235,7 +2428,7 @@ function Games:CheckAutoReturnToLobby()
     if total == 0 or lobbyVotes == 0 then return end
     local sid = self.state.sessionId
     self._autoContinuePending = true
-    FG:After(0.7, function()
+    self:SchedulePausableAfter("auto_lobby", 0.7, function()
         self._autoContinuePending = false
         if self:IsAuthority() and self.state and self.state.phase == FG.PHASE.PAYOUT and self.state.sessionId == sid and not self.closingCashoutMode then
             self:ReturnToLobby()
@@ -2252,7 +2445,7 @@ function Games:ScheduleSimBotLobbyVotes()
     local isTug = (self.state.game == FG.GAMES.TUG)
 
     -- Wave 1 (0.65s): Half the bots pick horses / Battle Arena sides and lock in so live odds visibly shift!
-    FG:After(0.65, function()
+    self:SchedulePausableAfter("sim_vote_1", 0.65, function()
         if not FG.simMode or not self:IsAuthority() or not self.state or self.state.phase ~= FG.PHASE.LOBBY or self.state.sessionId ~= sid then return end
         local entry = self:GetRoundEntryCopper()
         local curSeats = self:GetSeatPlayers(false)
@@ -2278,7 +2471,7 @@ function Games:ScheduleSimBotLobbyVotes()
     end)
 
     -- Wave 2 (1.35s): Remaining bots place bets (with balanced Tug teams, balanced Battle sides & varied Derby horses), then PAUSE for YOU!
-    FG:After(1.35, function()
+    self:SchedulePausableAfter("sim_vote_2", 1.35, function()
         if not FG.simMode or not self:IsAuthority() or not self.state or self.state.phase ~= FG.PHASE.LOBBY or self.state.sessionId ~= sid then return end
         local entry = self:GetRoundEntryCopper()
         local curSeats = self:GetSeatPlayers(false)
@@ -3626,7 +3819,7 @@ function Games:StartBattle()
 
     local sid = self.state.sessionId
     local koSec = math.max(3.0, 0.55 + #steps * 1.75 + 0.95)
-    FG:After(koSec, function()
+    self:SchedulePausableAfter("battle", koSec, function()
         if self:IsAuthority() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.BATTLE then
             self:FinishBattle()
             self:BroadcastState()
@@ -3766,7 +3959,7 @@ function Games:StartRace()
 
     local sid = self.state.sessionId
     local raceSec = math.max(3.5, 0.70 + totalTicks * 0.62 + 0.90)
-    FG:After(raceSec, function()
+    self:SchedulePausableAfter("race", raceSec, function()
         if self:IsAuthority() and self.state and self.state.sessionId == sid and self.state.phase == FG.PHASE.PLAYING and self.state.game == FG.GAMES.RACE then
             self:FinishRace()
             self:BroadcastState()
@@ -3951,7 +4144,7 @@ function Games:StartTugOfWar()
             FG:PlaySound("TUG_TICK")
             self:BroadcastTugSync()
             FG:FireCallback("TUG_TICK", self.state.tug)
-            FG:After(0.95, function() StepCountdown(sec - 1) end)
+            self:SchedulePausableAfter("tug_cd", 0.95, function() StepCountdown(sec - 1) end)
         else
             self.state.tug.phase = "PULLING"
             self.state.tug.countdown = 0
@@ -3963,7 +4156,7 @@ function Games:StartTugOfWar()
         end
     end
 
-    FG:After(0.95, function() StepCountdown(2) end)
+    self:SchedulePausableAfter("tug_cd", 0.95, function() StepCountdown(2) end)
 end
 
 function Games:BroadcastTugSync()
@@ -4042,6 +4235,7 @@ function Games:EnsureTugFlushTicker()
             self._tugFlushTicker = nil
             return
         end
+        if self:IsCombatPaused() then return end
         local cnt = self._tugUnsentPulls or 0
         if cnt > 0 then
             self._tugUnsentPulls = 0
@@ -4060,7 +4254,7 @@ function Games:RecordLocalTugPull(key)
     if k ~= "A" and k ~= "D" then return false end
     local st = self.state
     if not st or st.game ~= FG.GAMES.TUG or st.phase ~= FG.PHASE.PLAYING or not st.tug then return false end
-    if st.tug.phase ~= "PULLING" then return false end
+    if st.tug.phase ~= "PULLING" or self:IsCombatPaused() then return false end
     local me = self:GetMyPlayerEntry()
     if not me then return false end
 
@@ -4094,6 +4288,7 @@ end
 
 function Games:HandleTugPull(sender, count)
     if not self:IsAuthority() or not self.state or self.state.game ~= FG.GAMES.TUG or self.state.phase ~= FG.PHASE.PLAYING then return end
+    if self:IsCombatPaused() then return end
     local tg = self.state.tug
     if not tg or tg.phase ~= "PULLING" then return end
     local p = self:GetPlayerEntry(sender)
@@ -4120,7 +4315,7 @@ function Games:StartTugPhysicsLoop(sid)
             return
         end
         local tg = self.state.tug
-        if tg.phase ~= "PULLING" then return end
+        if tg.phase ~= "PULLING" or self:IsCombatPaused() then return end
 
         tg.elapsed = (tg.elapsed or 0) + tickSec
 
@@ -4740,7 +4935,7 @@ function Games:ScheduleSimBotTurn()
     if self.state.game == FG.GAMES.DICE and unrolledBots > 4 then
         delay = 0.12 -- Fast simultaneous raid-roll cadence so 10/20/40-man High Roll pops rapidly!
     end
-    FG:After(delay, function()
+    self:SchedulePausableAfter("sim_turn", delay, function()
         self._simPending = false
         if not FG.simMode or not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
             return
@@ -5047,6 +5242,8 @@ function Games:SerializeState()
             FG:EscapeField(s.tug.mvpName or ""),
             s.tug.mvpPulls or 0,
             s.tug.teamSize or 1) or "",
+        s.paused and "1" or "0",
+        FG:EscapeField(s.pausedBy or ""),
     }, ":")
 
     local hidePokerCards = (s.game == FG.GAMES.POKER and s.phase == FG.PHASE.PLAYING)
@@ -5210,6 +5407,8 @@ function Games:DeserializeState(payload)
             }
         end
     end
+    st.paused = (h[29] == "1")
+    st.pausedBy = FG:UnescapeField(h[30] or "")
 
     st.players = {}
     if top[2] and top[2] ~= "" then
