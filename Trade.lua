@@ -1,5 +1,5 @@
 -- Gamble Mate v2.0: Explicit Trade Intents, Table Bank Reconciliation, & 1.60.1 Verified Auto-Fill
--- Never calls AcceptTrade(); verifies actual offered copper before reporting auto-fill;
+-- Trade acceptance is always manual. Verify actual copper before recording a transfer.
 -- ignores item trades so ordinary raid trades never corrupt gambling balances.
 local _, FG = ...
 
@@ -35,13 +35,13 @@ end
 
 local function HasAnyTradedItems()
     if GetTradePlayerItemInfo then
-        for i = 1, 6 do
+        for i = 1, 7 do
             local name = GetTradePlayerItemInfo(i)
             if name then return true end
         end
     end
     if GetTradeTargetItemInfo then
-        for i = 1, 6 do
+        for i = 1, 7 do
             local name = GetTradeTargetItemInfo(i)
             if name then return true end
         end
@@ -74,8 +74,14 @@ local function TrySetTradeCopper(copper)
 end
 
 function Trade:SetIntent(role, partner, amount)
+    local G = FG.Games
+    local tableId = G and G:HasActiveSession() and G.state.tableId or 0
+    if role == "CASHOUT" and G and G:HasActiveSession() and not G:IsHost() and FG:SamePlayer(partner, G.state.host) then
+        role = "WITHDRAW"
+    end
     self._intent = {
-        role = role, -- "DEPOSIT" | "CASHOUT" | "LEDGER_SETTLE"
+        role = role,
+        tableId = tableId,
         partner = partner and FG:NormalizeName(partner) or nil,
         amount = math.floor(tonumber(amount) or 0),
         ts = GetTime and GetTime() or 0,
@@ -89,7 +95,7 @@ function Trade:GetValidIntent(partner)
         self._intent = nil
         return nil
     end
-    if self._intent.partner and partner and self._intent.partner ~= partner then
+    if not partner or self._intent.partner ~= partner then
         return nil
     end
     return self._intent
@@ -136,6 +142,7 @@ end
 local ROLE_META = {
     DEPOSIT       = { tag = "TABLE BANK DEPOSIT", colorKey = "emerald" },
     CASHOUT       = { tag = "CASH OUT",           colorKey = "gold"    },
+    WITHDRAW      = { tag = "RECEIVING CASH OUT", colorKey = "gold" },
     LEDGER_SETTLE = { tag = "SETTLE TAB",         colorKey = "azure"   },
     BANK_TRADE    = { tag = "TABLE BANK",         colorKey = "gold"    },
 }
@@ -196,6 +203,10 @@ function Trade:CreateTradeBanner()
     fillBtn:SetPoint("RIGHT", banner, "RIGHT", -10, 0)
     fillBtn:SetScript("OnClick", function()
         FG:PlaySound("CLICK")
+        if self.active and self.active.role == "BANK_TRADE" then
+            self:ConfirmBankTrade()
+            return
+        end
         if self.active and (self.active.autoFillCopper or 0) > 0 then
             local ok = TrySetTradeCopper(self.active.autoFillCopper)
             self:SnapshotTradeMoney()
@@ -233,6 +244,14 @@ function Trade:ShowBannerCtx(ctx, status)
     self.banner.eyebrow:SetText("GAMBLE MATE · " .. T:Hex("text2") .. meta.tag .. "|r")
     self.banner.text:SetText(ctx.baseLabel or ctx.label or "")
 
+    if ctx.role == "BANK_TRADE" then
+        self.banner.statusTxt:SetText("Optional · confirm gold before trading")
+        self.banner.fillBtn:SetVariant("gold")
+        self.banner.fillBtn:SetLabel("Bank")
+        self.banner.fillBtn:Show()
+        self.banner:Show()
+        return
+    end
     local fillAmt = ctx.autoFillCopper or 0
     if status == "FILLED" then
         self.banner.statusTxt:SetTextColor(T.C.emeraldText[1], T.C.emeraldText[2], T.C.emeraldText[3], 1)
@@ -254,7 +273,7 @@ function Trade:ShowBannerCtx(ctx, status)
         self.banner.fillBtn:SetShown(true)
     else
         self.banner.statusTxt:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
-        self.banner.statusTxt:SetText("Gold received is credited to Table Bank automatically")
+        self.banner.statusTxt:SetText("Review the amount, then click Trade")
         self.banner.fillBtn:SetShown(false)
     end
 
@@ -284,16 +303,16 @@ function Trade:ResolveTradeContext(partner)
 
     -- 1. Explicit button-initiated intent takes top priority!
     if intent then
-        if intent.role == "CASHOUT" then
-            local bal = (FG.Ledger and FG.Ledger:GetBankBalance(partner)) or intent.amount
-            if bal > 0 then
-                return {
-                    role = "CASHOUT",
-                    amount = bal,
-                    autoFillCopper = bal,
-                    label = "Cash Out " .. FG:FormatMoney(bal) .. " to " .. FG:ShortName(partner),
-                }
-            end
+        local tableId = G and G:HasActiveSession() and st.tableId or 0
+        if intent.tableId ~= tableId then return nil end
+        if intent.role == "WITHDRAW" then
+            return { role = "WITHDRAW", amount = intent.amount, autoFillCopper = 0,
+                label = "Receive " .. FG:FormatMoney(intent.amount) .. " from " .. FG:ShortName(partner) }
+        elseif intent.role == "CASHOUT" then
+            local bal = FG.Ledger:GetBankBalance(partner)
+            if bal <= 0 or (intent.amount > 0 and bal ~= intent.amount) then return nil end
+            return { role = "CASHOUT", amount = bal, autoFillCopper = bal,
+                label = "Pay " .. FG:FormatMoney(bal) .. " to " .. FG:ShortName(partner) }
         elseif intent.role == "DEPOSIT" then
             local amt = (intent.amount and intent.amount > 0) and intent.amount or (st and st.betCopper) or 0
             local isHost = G and G:IsHost()
@@ -316,61 +335,42 @@ function Trade:ResolveTradeContext(partner)
         end
     end
 
-    -- 2. Active session Table Bank context (when someone trades directly without clicking a button)
-    if G and G:HasActiveSession() and st then
-        if G:IsHost() and FG:IsPlayerInGroup(partner) then
-            local bal = FG.Ledger and FG.Ledger:GetBankBalance(partner) or 0
-            if bal > 0 and st.phase == FG.PHASE.PAYOUT then
-                return {
-                    role = "BANK_TRADE",
-                    amount = bal,
-                    autoFillCopper = 0, -- Do not auto-fill unless Host explicitly clicked Cash Out
-                    label = FG:ShortName(partner) .. " Bank: " .. FG:FormatMoney(bal) .. " (Give = Cash Out, Receive = Deposit)",
-                }
-            elseif bal < 0 then
-                return {
-                    role = "DEPOSIT",
-                    amount = math.abs(bal),
-                    autoFillCopper = 0,
-                    label = FG:ShortName(partner) .. " Bank IOU: " .. FG:FormatMoney(math.abs(bal)),
-                }
-            else
-                return {
-                    role = "DEPOSIT",
-                    amount = st.betCopper or 0,
-                    autoFillCopper = 0,
-                    label = "Table Bank Deposit from " .. FG:ShortName(partner) .. " (Bet: " .. FG:FormatMoney(st.betCopper or 0) .. ")",
-                }
-            end
-        elseif not G:IsHost() and st.host and FG:NormalizeName(st.host) == partner then
-            local me = G:GetMyPlayerEntry()
-            local myBank = (me and me.bankCopper) or 0
-            local need = math.max(0, (st.betCopper or 0) - myBank)
-            if need > 0 then
-                return {
-                    role = "DEPOSIT",
-                    amount = need,
-                    autoFillCopper = need,
-                    label = "Deposit " .. FG:FormatMoney(need) .. " into " .. FG:ShortName(partner) .. "'s Table Bank",
-                }
-            elseif myBank > 0 then
-                return {
-                    role = "CASHOUT",
-                    amount = myBank,
-                    autoFillCopper = 0,
-                    label = "Your Table Bank: " .. FG:FormatMoney(myBank) .. " (Receiving Cash Out or Topping Up)",
-                }
-            end
-        end
+    -- A regular trade carries no banking authority. The host may explicitly
+    -- bind a gold-only offer to this table using the banner.
+    if G and G:IsHost() and FG:IsPlayerInGroup(partner) then
+        return { role = "BANK_TRADE", amount = 0, autoFillCopper = 0,
+            label = "Record as Table Bank transfer?" }
     end
+end
 
-    return nil
+function Trade:ConfirmBankTrade()
+    local s = self.active
+    if not s or s.role ~= "BANK_TRADE" or not FG.Games:IsHost() then return end
+    self:SnapshotTradeMoney()
+    if s.wrongPartner or s.hasItems or s.myCopper == s.theirCopper or math.min(s.myCopper, s.theirCopper) > 0 then
+        FG:PrintError("Confirm a one-way gold offer without items.")
+        return
+    end
+    s.expectedAmount = math.abs(s.myCopper - s.theirCopper)
+    if s.myCopper > FG.Ledger:GetBankBalance(s.partner) and s.myCopper > 0 then
+        FG:PrintError("Outgoing gold exceeds the player’s Table Bank balance.")
+        return
+    end
+    s.role = s.myCopper > 0 and "CASHOUT" or "DEPOSIT"
+    s.baseLabel = (s.myCopper > 0 and "Pay " or "Receive ") .. FG:FormatMoney(s.expectedAmount)
+    s.confirmed = true
+    self:ShowBannerCtx(s, "INFO")
 end
 
 ---------------------------------------------------------------------
 -- Trade Event Handlers
 ---------------------------------------------------------------------
 function Trade:SnapshotTradeMoney()
+    local current = GetTradePartnerFullName()
+    if self.active and current and current ~= self.active.partner then
+        self.active.confirmed = false
+        self.active.wrongPartner = true
+    end
     if not self.active then return end
     self.active.myCopper = (GetPlayerTradeMoney and GetPlayerTradeMoney()) or 0
     self.active.theirCopper = (GetTargetTradeMoney and GetTargetTradeMoney()) or 0
@@ -387,6 +387,9 @@ function Trade:OnTradeShow()
     self.active = {
         seq = seq,
         partner = partner,
+        tableId = FG.Games:HasActiveSession() and FG.Games.state.tableId or 0,
+        confirmed = ctx and ctx.role ~= "BANK_TRADE",
+        expectedPartner = partner,
         myCopper = 0,
         theirCopper = 0,
         hasItems = HasAnyTradedItems(),
@@ -409,7 +412,7 @@ function Trade:OnTradeShow()
         local fillAmt = ctx.autoFillCopper
         -- Bind delayed fill strictly to this trade instance `seq` + `partner` and read back actual copper!
         FG:After(0.12, function()
-            if self.active and self.active.seq == seq and self.active.partner == partner then
+            if self.active and self.active.seq == seq and self.active.partner == partner and GetTradePartnerFullName() == partner and not HasAnyTradedItems() then
                 local ok = TrySetTradeCopper(fillAmt)
                 self:SnapshotTradeMoney()
                 self:ShowBannerCtx(self.active, ok and "FILLED" or "MANUAL")
@@ -442,52 +445,27 @@ function Trade:OnTradeComplete()
     local gave = snap.myCopper or 0
     local got = snap.theirCopper or 0
     if gave == 0 and got == 0 then return end
-
     local G = FG.Games
-
-    -- Explicit Ledger tab settlement takes priority when requested from Ledger window
-    if snap.role == "LEDGER_SETTLE" and FG.Ledger then
-        local owed = FG.Ledger:GetOwedBalance(partner)
-        if owed ~= 0 then
-            local delta = gave - got
-            -- Clamp settlement so overpayment doesn't silently invert owed tab
-            if owed < 0 and delta > 0 then delta = math.min(delta, math.abs(owed)) end
-            if owed > 0 and delta < 0 then delta = -math.min(math.abs(delta), owed) end
-            if delta ~= 0 then
-                FG.Ledger:AdjustOwed(partner, delta, "Trade tab settlement")
-                FG:Print("Settled tab with " .. FG:ShortName(partner) .. " (Remaining: " .. FG:FormatMoney(FG.Ledger:GetOwedBalance(partner), true) .. ").")
-            end
-        end
+    if snap.wrongPartner or not snap.confirmed or snap.expectedPartner ~= partner or snap.seq ~= self._tradeSeq then return end
+    local tableId = G:HasActiveSession() and G.state.tableId or 0
+    if snap.tableId ~= tableId or snap.role == "WITHDRAW" then return end
+    local net = got - gave
+    local expected = snap.expectedAmount or 0
+    if expected <= 0 or math.abs(net) ~= expected or math.min(got, gave) > 0 then
+        FG:PrintError("Trade amount differed from the confirmed offer. Bank and Ledger unchanged.")
         return
     end
-
-    -- Host Table Bank reconciliation: handles BOTH directions (got = Deposit, gave = Cash Out)!
-    if G and G:HasActiveSession() and G:IsHost() and FG:IsPlayerInGroup(partner) then
-        if got > 0 then
-            G:DepositToBank(partner, got, "Trade deposit")
-            FG:Print(FG.COLORS.GREEN .. "Deposited " .. FG:FormatMoney(got) .. "|r into " .. FG:ShortName(partner) .. "'s Table Bank (Stack: " .. FG:FormatMoney(FG.Ledger:GetBankBalance(partner)) .. ").")
+    if snap.role == "LEDGER_SETTLE" then
+        if FG.Ledger:GetOwedBalance(partner) == net then
+            FG.Ledger:AdjustOwed(partner, -net, "Trade tab settlement")
         end
-        if gave > 0 then
-            local curBal = FG.Ledger:GetBankBalance(partner)
-            local cashAmt = (curBal > 0) and math.min(gave, curBal) or gave
-            G:CashOutFromBank(partner, cashAmt, "Trade cash-out")
-            local newBal = FG.Ledger:GetBankBalance(partner)
-            if gave > curBal and curBal > 0 then
-                FG:Print(FG.COLORS.ORANGE .. "Cashed out " .. FG:FormatMoney(cashAmt) .. " to " .. FG:ShortName(partner) .. " (extra " .. FG:FormatMoney(gave - curBal) .. " exceeded their Bank stack).|r")
-            else
-                FG:Print(FG.COLORS.GOLD .. "Cashed out " .. FG:FormatMoney(cashAmt) .. "|r to " .. FG:ShortName(partner) .. " (Remaining Bank: " .. FG:FormatMoney(newBal) .. ").")
-            end
-        end
-        return
-    end
-
-    -- Host out-of-session Cash Out of lingering Bank balance!
-    if FG.Ledger and snap.role == "CASHOUT" and gave > 0 then
-        local curBal = FG.Ledger:GetBankBalance(partner)
-        if curBal > 0 then
-            local cashAmt = math.min(gave, curBal)
-            FG.Ledger:AdjustBank(partner, -cashAmt, "CASHOUT", 0, "Post-table Bank cash-out")
-            FG:Print(FG.COLORS.GOLD .. "Cashed out " .. FG:FormatMoney(cashAmt) .. "|r to " .. FG:ShortName(partner) .. " (Remaining Bank: " .. FG:FormatMoney(FG.Ledger:GetBankBalance(partner)) .. ").")
+    elseif snap.role == "DEPOSIT" and net > 0 and G:IsHost() and FG:IsPlayerInGroup(partner) then
+        G:DepositToBank(partner, net, "Confirmed trade deposit")
+    elseif snap.role == "CASHOUT" and net < 0 and FG.Ledger:GetBankBalance(partner) >= expected then
+        if tableId == 0 then
+            FG.Ledger:AdjustBank(partner, net, "CASHOUT", 0, "Post-table Bank cash-out")
+        elseif G:IsHost() and FG:IsPlayerInGroup(partner) then
+            G:CashOutFromBank(partner, expected, "Confirmed trade cash-out")
         end
     end
 end
@@ -500,9 +478,7 @@ function Trade:OpenTradeWithPlayer(fullName, intentRole, intentAmount)
     if FG:IsMe(fullName) then return false end
 
     local norm = FG:NormalizeName(fullName)
-    if intentRole then
-        self:SetIntent(intentRole, norm, intentAmount)
-    end
+    self._intent = nil
 
     -- In Solo Simulator Mode, simulate instant Table Bank deposits / cash-outs with bots
     if FG.simMode and FG:IsSimBot(norm) then
@@ -521,6 +497,7 @@ function Trade:OpenTradeWithPlayer(fullName, intentRole, intentAmount)
     end
 
     if InitiateTrade then
+        if intentRole then self:SetIntent(intentRole, norm, intentAmount) end
         InitiateTrade(unit)
         return true
     end
@@ -610,9 +587,9 @@ function Trade:TradeNextPending()
         end
 
         if G.state.phase == FG.PHASE.LOBBY then
-            local needDep = G:GetNextPlayerNeedingDeposit()
+            local needDep, need = G:GetNextPlayerNeedingDeposit()
             if needDep then
-                return self:OpenTradeWithPlayer(needDep.name, "DEPOSIT", G.state.betCopper)
+                return self:OpenTradeWithPlayer(needDep.name, "DEPOSIT", need)
             end
             if acct then
                 return self:OpenTradeWithPlayer(acct.name, "CASHOUT", acct.balance)
@@ -631,6 +608,9 @@ function Trade:TradeNextPending()
             local me = G:GetMyPlayerEntry()
             local myBank = (me and me.bankCopper) or 0
             local need = math.max(0, (G.state.betCopper or 0) - myBank)
+            if me and me.nextVote == "CASH" then
+                return self:OpenTradeWithPlayer(G.state.host, "CASHOUT", myBank)
+            end
             if need > 0 then
                 return self:OpenTradeWithPlayer(G.state.host, "DEPOSIT", need)
             else

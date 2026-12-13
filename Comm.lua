@@ -29,6 +29,12 @@ local ALLOWED_ADDON_CHANNELS = {
     INSTANCE_CHAT = true,
 }
 
+local GROUP_TYPES = {
+    PING = true, PONG = true, STATE = true, HOST_END = true, JOIN = true,
+    LEAVE = true, ACT = true, SIDE = true, RACE_CFG = true, RAIL = true,
+    VOTE = true, TUG_PULL = true, TUG_SYNC = true, PAUSE = true, COMBAT = true,
+}
+
 local ALLOWED_WHISPER_TYPES = {
     HAND = true, -- Invisible per-player private Poker hand delivery
 }
@@ -41,7 +47,9 @@ local ALLOWED_GUILD_TYPES = {
 local function RegisterPrefix(prefix)
     if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
         local ok = C_ChatInfo.RegisterAddonMessagePrefix(prefix)
-        return (ok == true or ok == 0 or ok == nil)
+        local result = Enum and Enum.RegisterAddonMessagePrefixResult
+        return ok == true or ok == nil or ok == 0 or (result ~= nil and
+            (ok == result.Success or ok == result.DuplicatePrefix or ok == result.AlreadyRegistered or ok == result.Duplicate))
     elseif RegisterAddonMessagePrefix then
         local ok = RegisterAddonMessagePrefix(prefix)
         return (ok ~= false)
@@ -141,14 +149,8 @@ function Comm:IsPeerSynced(fullName)
     if FG:IsMe(norm) then return true end
     if FG.simMode and FG:IsSimBot(norm) then return true end
     if self.syncedPeers[norm] ~= nil then return true end
-    -- Fallback short-name match in case peer synced before realm name resolved
-    local targetShort = FG:ShortName(norm):lower()
-    if targetShort ~= "" and targetShort ~= "?" then
-        for peerName in pairs(self.syncedPeers) do
-            if FG:ShortName(peerName):lower() == targetShort then
-                return true
-            end
-        end
+    for peerName in pairs(self.syncedPeers) do
+        if FG:SamePlayer(peerName, norm) then return true end
     end
     return false
 end
@@ -176,6 +178,7 @@ function Comm:ToggleDebugSync()
         self._debugSync and (FG.COLORS.GREEN .. "ON|r") or (FG.COLORS.ORANGE .. "OFF|r"),
         tostring(FG.PREFIX), tostring(self._prefixOk), tostring(ch),
         tostring(FG:GetMyFullName()), tostring(self._lastSendStatus)))
+    if self._lastDrop then FG:Print("Last failure: " .. self._lastDrop) end
     FG:Print("Roster (" .. #members .. "): " .. table.concat(mList, ", "))
     if FG:IsInRealGroup() then
         self:PingGroup(true)
@@ -213,22 +216,20 @@ function Comm:OnGroupChanged()
     local justJoined = not self._wasInGroup
     self._wasInGroup = true
 
-    -- Prune peers who left the group (also check shortName so realm-format diffs never falsely prune!)
+    -- Prune by canonical full name.
     local activeMap = {}
-    local activeShort = {}
     local members = FG:GetGroupMembers()
     local hasUnsynced = false
     for i = 1, #members do
         activeMap[members[i].fullName] = true
-        activeShort[FG:ShortName(members[i].fullName):lower()] = true
         if not self:IsPeerSynced(members[i].fullName) then
             hasUnsynced = true
         end
     end
     local changed = false
     for peerName in pairs(self.syncedPeers) do
-        local pShort = FG:ShortName(peerName):lower()
-        if not activeMap[peerName] and not activeShort[pShort] and not FG:IsMe(peerName) then
+
+        if not activeMap[peerName] and not FG:IsMe(peerName) then
             self.syncedPeers[peerName] = nil
             changed = true
         end
@@ -281,17 +282,22 @@ end
 -- Throttled Send Queue (Prevents Classic/Forever Addon Throttle Drops)
 ---------------------------------------------------------------------
 function Comm:EnqueuePackets(packets, msgType)
-    -- Coalesce superseded queued STATE snapshots so bursty updates never backlog the queue
-    if msgType == "STATE" and #self._sendQueue > 0 then
+    -- Only an untouched non-terminal snapshot can be superseded. All its
+    -- chunks share a marker so a partially sent message always finishes.
+    if msgType == "STATE" then
         local kept = {}
-        for i = 1, #self._sendQueue do
-            if self._sendQueue[i].msgType ~= "STATE" then
-                table.insert(kept, self._sendQueue[i])
-            end
+        for _, item in ipairs(self._sendQueue) do
+            local group = item.snapshot
+            if not group or group.started or group.terminal or group.required then table.insert(kept, item) end
         end
         self._sendQueue = kept
+    elseif msgType == "HAND" then
+        -- Private hands require the preceding PLAYING snapshot to arrive first.
+        for _, item in ipairs(self._sendQueue) do
+            if item.snapshot then item.snapshot.required = true end
+        end
     end
-
+    self._lastSendStatus = msgType .. " enqueued"
     for i = 1, #packets do
         table.insert(self._sendQueue, packets[i])
     end
@@ -313,12 +319,13 @@ function Comm:DrainQueue()
         return
     end
 
+    if item.snapshot then item.snapshot.started = true end
     self._draining = true
     if not self._prefixOk then
         self._prefixOk = RegisterPrefix(FG.PREFIX)
     end
     local ok, rawRes = SendRawAddonMessage(FG.PREFIX, item.wire, item.channel, item.target)
-    self._lastSendStatus = tostring(item.msgType or "?") .. "@" .. tostring(item.channel) .. "=" .. tostring(rawRes)
+    self._lastSendStatus = tostring(item.msgType or "?") .. "@" .. tostring(item.channel) .. (ok and " sent " or " retry ") .. tostring(rawRes)
     if self._debugSync then
         FG:Print(string.format("[SYNC TX] %s via %s (tgt=%s) -> ok=%s res=%s",
             tostring(item.msgType), tostring(item.channel), tostring(item.target or "-"), tostring(ok), tostring(rawRes)))
@@ -327,7 +334,11 @@ function Comm:DrainQueue()
         table.remove(self._sendQueue, 1)
     else
         item.retries = (item.retries or 0) + 1
+
         if item.retries >= 4 then
+            self._lastSendStatus = tostring(item.msgType) .. "@" .. item.channel .. " dropped after 4 attempts (" .. tostring(rawRes) .. ")"
+            self._lastDrop = self._lastSendStatus
+            if self._debugSync then FG:Print("[SYNC TX] " .. self._lastSendStatus) end
             table.remove(self._sendQueue, 1)
         end
     end
@@ -373,6 +384,11 @@ function Comm:BuildPackets(msgType, payload, channel, target)
             })
         end
     end
+    if msgType == "STATE" then
+        local phase = payload:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:|]+)")
+        local snapshot = { terminal = phase == FG.PHASE.PAYOUT }
+        for _, packet in ipairs(packets) do packet.snapshot = snapshot end
+    end
     return packets
 end
 
@@ -382,7 +398,7 @@ function Comm:Send(msgType, payload)
     if FG.simMode then return false end
 
     local channel = FG:GetAddonChannel()
-    if not channel or not ALLOWED_ADDON_CHANNELS[channel] then
+    if not GROUP_TYPES[msgType] or not channel or not ALLOWED_ADDON_CHANNELS[channel] then
         return false
     end
 
@@ -506,6 +522,8 @@ function Comm:DispatchBody(sender, body, channel)
     end
 
     -- WHISPER and GUILD channels only allow explicitly whitelisted message types
+    if channel ~= "WHISPER" and channel ~= "GUILD" and
+        (not ALLOWED_ADDON_CHANNELS[channel] or not GROUP_TYPES[msgType]) then return end
     if channel == "WHISPER" and not ALLOWED_WHISPER_TYPES[msgType] then
         return
     end

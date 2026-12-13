@@ -137,6 +137,28 @@ T.MINW  = { L = 92, M = 68, S = 44, XS = 32 }
 T.NOTCH = 1
 T.WIN   = { main = { 704, 640 }, ledger = { 640, 560 } }
 
+-- Reserve space for open side panels in UIParent units. On narrow screens
+-- the optional meter yields to the roster before shrinking the table.
+function T:FitTableDocks(frame, drawerOpen, wantsMeter)
+    local width, height = UIParent:GetWidth() - 16, UIParent:GetHeight() - 16
+    if width <= 0 or height <= 0 then return false end
+    local right = drawerOpen and 360 or 0
+    local meter = wantsMeter and width >= self.WIN.main[1] + right + 276
+    local left = meter and 276 or 0
+    local scale = math.min(1, width / (self.WIN.main[1] + left + right), height / self.WIN.main[2])
+    if frame:GetScale() ~= scale then frame:SetScale(scale) end
+    local x, y = frame:GetCenter()
+    if x then
+        local half = self.WIN.main[1] / 2
+        local bounded = math.max(half + left + 8 / scale, math.min(x, (width + 8) / scale - half - right))
+        if math.abs(bounded - x) > 0.5 then
+            frame:ClearAllPoints()
+            frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", bounded, y)
+        end
+    end
+    return meter
+end
+
 ---------------------------------------------------------------------
 -- Typography (Created Once)
 ---------------------------------------------------------------------

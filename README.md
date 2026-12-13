@@ -1,6 +1,6 @@
 # Gamble Mate — Synchronized Party & Raid Gambling for WoW Classic & WoW Forever
 
-Turn raid downtime, trash pulls, and city hangouts into a full synchronized casino — built from the ground up for **5-man parties up to 40-man raids**, with live **3D models**, **Table Bank escrow**, **cross-guild stat tracking**, and **100% Blizzard ToS compliance**.
+Play six synchronized games with your party or raid, with 3D character models, Table Bank escrow and guild statistics. You review and accept every trade manually. The addon sends no public chat messages.
 
 ![Gamble Mate Main Table & Raid Lobby](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_home.png)
 
@@ -27,15 +27,15 @@ Up to 6 racing lanes with color-matched lane silks, funny custom mount names, an
 ![3D Mount Derby — Live 3D Race](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_mount2.png)
 
 ### 4. High Roll (Simultaneous 40-Man)
-Classic `/roll 1-1000` showdown where the entire raid rolls at once — upgraded with a **3D Character Spotlight & tumbling 3D dice animations** as players throw their rolls across the felt.
+Roll together with `/roll 1-1000`. The highest roll wins the pot, with a 3D character spotlight and animated dice. In both dice games, normal rolls use Blizzard's `/roll`. A host can resolve a missing roll locally. The table labels these outcomes **Host roll**.
 
 ![High Roll — 3D Character Spotlight & Tumbling Dice](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_highroll.png)
 
 ### 5. Deathroll
-Up to 8 active rollers (**Last Man Standing** or **Sudden Death**) powered by genuine Blizzard `/roll` results, featuring **3D Character & tumbling dice animations**, pulsing `"YOUR TURN TO ROLL!"` turn alerts, and a **Rail Side-Pot** so the rest of the raid can bet behind their favorite roller.
+Up to eight active rollers play **Last Man Standing** or **Sudden Death**. The winning rollers and their rail backers split one shared pot after rake.
 
 ### 6. Texas Hold'em (5-Man)
-A tight 5-seat party ring with **true private hole cards** (never exposed over the wire until showdown), Flop/Turn/River betting, custom bet/raise sizing, optional dealer-only host mode, and a **Rail Side-Pot** (+20% Main Pot bonus).
+Up to five seated players receive private hole cards. Only live hands at showdown are revealed to the group. All-in players can win the main pot and any side pots covered by their contributions. A winning rail bet shares the rail pool plus 20% of the main pot. Uncalled chips are returned without rake.
 
 ![Texas Hold'em (5-Man) — Flop & Rail Side Betting](https://raw.githubusercontent.com/2kew/GambleMate/main/docs/screenshots/gamblemate_poker.png)
 
@@ -44,11 +44,12 @@ A tight 5-seat party ring with **true private hole cards** (never exposed over t
 ## Key Features
 
 - **Unified Lobby Loop (`Lobby -> Playing -> Payout -> Lobby`)** — Clean round transitions with **Lock Bet**, **Sit Out**, Host **Force Start**, clickable **`+ Open Seat`** slots, and live parimutuel Tote odds.
-- **Cross-Guild Ledger Sync & Profit/Loss Graph** — 4-tab Ledger (**History**, **Summary**, **Guild**, **Host**):
-  - **Summary:** Lifetime net P&L, win rates, per-game breakdown, and an interactive **Profit / Loss Equity Curve Graph** with hoverable round tooltips.
+- **Ledger**
+  - **Summary** shows lifetime totals and an equity curve for the last 150 rounds. Hover over a sample to see the corresponding round and result.
   - **Guild:** Automatically syncs stats across guildmates running Gamble Mate — click any teammate to inspect their full Summary and P/L Graph.
   - **Host Book:** Dedicated persistent ledger tracking **Escrow Owed**, **Players Owed**, **Free Gold**, and a full **Host Journal** with 1-click **Cash Out Next**.
-- **Table Bank Escrow & Assisted Trade Helper** — Deposit once to play continuous rounds without trading after every game, then request a cash-out anytime. The Trade Helper docks beside Blizzard's trade frame to pre-fill and reconcile exact gold amounts — **never auto-accepts trades (100% ToS compliant)**.
+- **Table Bank and Trade Helper** — Lock your bet each round. Force Start includes only confirmed bets. A change to the stakes or rules clears confirmations. Reloading or leaving the group as host refunds unfinished wagers to the Bank.
+- **Gold trades** — Use the deposit or cash-out buttons to set the expected amount. For a player-initiated trade, the host clicks **Bank** on the helper after checking the gold offer. Both sides still accept manually. Only matching one-way gold transfers are recorded. A withdrawal never fills your outgoing gold box.
 - **Stealth Mode & Hide/Pause on Combat *(New in v2.4!)*** — Toggle **Stealth mode** (`/gmate stealth`) to mute all Party/Raid chat messages while syncing silently over addon channels, and **Hide & pause on combat** (`/gmate combat`) to auto-hide windows and sync-pause active games whenever you or a party/raid member pulls — then automatically restore and resume when combat clears!
 - **4-, 10-, 20-, & 40-Man Solo Simulator (`SIM`)** — Test every game solo in both **Host Mode** and **Player Mode** with simulated raid bots before raid night.
 - **Raid-Friendly & Zero Spam** — Syncs quietly over throttled addon channels and never spams Say, Yell, Trade, or Whisper.
@@ -58,6 +59,7 @@ A tight 5-seat party ring with **true private hole cards** (never exposed over t
 ## Slash Commands
 
 - `/gmate` *(or `/gamble`, `/gamblemate`)* — Toggle the main gambling table
+- `/gmate simplayer [4|10|20|40]` — Switch to the simulated player role. Use `/gmate sim` to switch back to host.
 - `/gmate stats` — Open the Ledger (History, Summary & P/L Graph, Guild Leaderboard, Host Book)
 - `/gmate sim [4|10|20|40]` — Toggle Solo Simulator Mode (4-, 10-, 20-, or 40-man raid)
 - `/gmate host` — Open table and claim Host
@@ -72,8 +74,11 @@ A tight 5-seat party ring with **true private hole cards** (never exposed over t
 
 ## Installation
 Extract the `GambleMate` folder directly into your WoW AddOns directory:
+
 - **WoW Classic Era:** `<WoW>\_classic_era_\Interface\AddOns\GambleMate`
 - **WoW Forever:** `<WoW>\_forever_\Interface\AddOns\GambleMate`
 
 ## Open Source & Contributing
+Run `lua5.1 tests/regression.lua` from the repository root before packaging. All players should update together because wager confirmations and Tug pulls now carry round identifiers.
+
 Gamble Mate is open source under the **MIT License** (see `LICENSE`). Issues, bug reports, and pull requests are welcome!

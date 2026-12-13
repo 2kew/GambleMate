@@ -942,8 +942,9 @@ function Stats:RefreshHostTab()
     local G = FG.Games
     local entries = self:GetHostLedgerEntries()
     local liab = FG.Ledger and FG.Ledger:GetTotalBankLiability() or 0
-    local myGold = FG.simMode and 500000000 or ((GetMoney and GetMoney()) or 0)
-    local freeGold = myGold - liab
+    local liquidity = FG.Games:IsAuthority() and FG.Games:GetHostLiquidityStatus()
+    if liquidity then liab = liquidity.obligations end
+    local freeGold = liquidity and liquidity.freeGold or ((GetMoney and GetMoney()) or 0) - liab
 
     local owedCount, reqCount = 0, 0
     for i = 1, #entries do
@@ -953,7 +954,7 @@ function Stats:RefreshHostTab()
 
     self.hostKpiEscrow:SetData(FG:FormatMoneyUI(liab, false, 12), "Total chips held", T.C.goldText, T.C.gold)
     self.hostKpiCount:SetData(tostring(owedCount), reqCount > 0 and (reqCount .. " requested cash-out!") or "Active escrow stacks", reqCount > 0 and T.C.goldText or T.C.azureText, reqCount > 0 and T.C.gold or T.C.azure)
-    self.hostKpiFree:SetData(FG:FormatMoneyUI(freeGold, freeGold < 0, 12), "Bags minus escrow", freeGold >= 0 and T.C.emeraldText or T.C.crimsonText, freeGold >= 0 and T.C.emerald or T.C.crimson)
+    self.hostKpiFree:SetData(FG:FormatMoneyUI(freeGold, freeGold < 0, 12), "After escrow and wagers", freeGold >= 0 and T.C.emeraldText or T.C.crimsonText, freeGold >= 0 and T.C.emerald or T.C.crimson)
 
     if self.hostSubSeg then self.hostSubSeg:SetSelected(self.hostSubTab) end
     if self.hostCashNextBtn then
@@ -1168,7 +1169,7 @@ function Stats:RefreshHistoryTab()
     end
 end
 
-function Stats:RenderProfitGraph(curve, ownerLabel)
+function Stats:RenderProfitGraph(curve, ownerLabel, rounds)
     local T = FG.Theme
     local gc = self.profitGraph
     if not gc then return end
@@ -1305,8 +1306,15 @@ function Stats:RenderProfitGraph(curve, ownerLabel)
             local isEnd = (i == n)
             dot.tex:SetSize(isEnd and 8 or 5, isEnd and 8 or 5)
             dot.tex:SetVertexColor(isEnd and T.C.gold[1] or col[1], isEnd and T.C.gold[2] or col[2], isEnd and T.C.gold[3] or col[3], 1)
-            dot._ttTitle = (ownerLabel or "Career") .. (i == 1 and " · Start" or (" · Point #" .. (i - 1)))
-            dot._ttBody = "Cumulative Net: " .. FG:FormatMoneyPlain(c.v, true)
+            local point = rounds and rounds[i]
+            local game = point and FG.GAME_INFO[point.game]
+            dot._ttTitle = (ownerLabel or "Equity") .. (i == 1 and " · Start" or
+                (point and (" · Round " .. point.round) or " · Sample"))
+            dot._ttBody = "Cumulative net " .. FG:FormatMoneyPlain(c.v, true)
+            if game and point.net then
+                local stamp = point.ts and point.ts > 0 and date("%m/%d %H:%M", point.ts) or ""
+                dot._ttBody = game.name .. " " .. FG:FormatMoneyPlain(point.net, true) .. " · " .. stamp .. "\n" .. dot._ttBody
+            end
             dot:Show()
         end
     end
@@ -1427,7 +1435,7 @@ function Stats:RefreshSummaryTab()
 
     -- Render Profit / Loss Equity Curve Graph!
     if self.profitGraph then
-        self.profitGraph.hdr:SetText(isViewingOther and (string.upper(FG:FirstName(prof.name)) .. "'S PROFIT / LOSS GRAPH") or "YOUR PROFIT / LOSS GRAPH")
-        self:RenderProfitGraph(prof and prof.curve or {}, isViewingOther and FG:ShortName(prof.name) or "Your Career")
+        self.profitGraph.hdr:SetText("EQUITY CURVE · Last 150 rounds")
+        self:RenderProfitGraph(prof and prof.curve or {}, isViewingOther and FG:ShortName(prof.name) or "Your equity", prof and prof.rounds)
     end
 end

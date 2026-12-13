@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.4.1"
+FG.VERSION = "2.5.0"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -60,7 +60,7 @@ FG.GAME_INFO = {
         short = "High Roll",
         tagline = "Highest roll wins",
         icon = "Interface\\Buttons\\UI-GroupLoot-Dice-Up",
-        desc = "Server /roll 1-1000. Highest roll takes the pot.",
+        desc = "Animated dice with /roll 1-1000. Host rolls are labeled.",
         minPlayers = 2,
         houseGame = false,
     },
@@ -71,7 +71,7 @@ FG.GAME_INFO = {
         short = "Deathroll",
         tagline = "Roll a 1 and you're out",
         icon = "Interface\\Icons\\INV_Misc_Bone_Skull_01",
-        desc = "Server /roll 1-N down to 1. Last man standing (or survivors) take the pot!",
+        desc = "Roll down to 1. Survivors and winning backers share one pot.",
         minPlayers = 2,
         houseGame = false,
     },
@@ -327,15 +327,7 @@ function FG:GetMyFullName()
 end
 
 function FG:IsMe(name)
-    if not name then return false end
-    local norm = self:NormalizeName(name)
-    local me = self:GetMyFullName()
-    if not norm or not me then return false end
-    if norm == me or norm:lower() == me:lower() then return true end
-    -- Also match same character name if realm string format differs on custom/Classic realms
-    local s1 = self:ShortName(norm):lower()
-    local s2 = self:ShortName(me):lower()
-    return (s1 ~= "" and s1 ~= "?" and s1 == s2)
+    return self:SamePlayer(name, self:GetMyFullName())
 end
 
 -- Canonical identity comparison across clients (handles realm-suffix / casing differences cleanly)
@@ -345,9 +337,9 @@ function FG:SamePlayer(a, b)
     local nb = self:NormalizeName(b)
     if not na or not nb then return false end
     if na == nb or na:lower() == nb:lower() then return true end
-    local sa = self:ShortName(na):lower()
-    local sb = self:ShortName(nb):lower()
-    return (sa ~= "" and sa ~= "?" and sa == sb)
+    -- A missing suffix may match a full name. Never discard two explicit realms.
+    local sa, sb = self:ShortName(a):lower(), self:ShortName(b):lower()
+    return sa ~= "?" and sa == sb and (sa == tostring(a):lower() or sb == tostring(b):lower())
 end
 
 ---------------------------------------------------------------------
@@ -526,11 +518,15 @@ function FG:ToggleSimMode(forceState, optionalSize, forceAsPlayer)
     elseif self.db and self.db.settings and self.db.settings.simSize then
         RebuildActiveSimBots(self.db.settings.simSize)
     end
-    if forceAsPlayer ~= nil then
-        self.simAsPlayer = forceAsPlayer and true or false
+    local nextState = forceState
+    if nextState == nil then nextState = not self.simMode end
+    if forceAsPlayer ~= nil and nextState then
+        if self.simMode and self.simAsPlayer ~= forceAsPlayer then
+            self:SetSimRole(forceAsPlayer)
+            return
+        end
+        self.simAsPlayer = forceAsPlayer
     end
-
-    local nextState = (forceState ~= nil) and (forceState and true or false) or (not self.simMode)
     if nextState == self.simMode then
         if self.simMode and (optionalSize or forceAsPlayer ~= nil) then
             if self.simAsPlayer and FG.Games and not FG.Games:HasActiveSession() then
@@ -589,8 +585,9 @@ end
 function FG:SetSimRole(asPlayer)
     local want = asPlayer and true or false
     if self.simAsPlayer == want then return end
+    if self.simMode and FG.Games then FG.Games:RefundActiveRoundBets() end
     self.simAsPlayer = want
-    if self.simMode and FG.Games and FG.Games:HasActiveSession() then
+    if self.simMode and FG.Games then
         local g = FG.Games.state.game
         local b = FG.Games.state.betCopper
         FG.Games:ResetLocalState()
@@ -732,14 +729,15 @@ function FG:FindGroupUnitByName(targetName)
     local normLower = normTarget:lower()
     local shortLower = self:ShortName(normTarget):lower()
     local members = self:GetGroupMembers()
+    local explicit = self:ShortName(targetName) ~= targetName
     -- Pass 1: Exact normalized fullName match (supports WoW Forever "First Last-Realm" names cleanly!)
     for i = 1, #members do
-        if members[i].fullName == normTarget or members[i].fullName:lower() == normLower then
+        if explicit and (members[i].fullName == normTarget or members[i].fullName:lower() == normLower) then
             return members[i].unit, members[i]
         end
     end
     -- Pass 2: Fallback shortName match (handles realm-string discrepancies in CHAT_MSG_ADDON on Classic/Forever!)
-    if shortLower ~= "" and shortLower ~= "?" then
+    if not explicit and shortLower ~= "" and shortLower ~= "?" then
         local matchUnit, matchMember, matchCount = nil, nil, 0
         for i = 1, #members do
             local ms = (members[i].shortName or self:ShortName(members[i].fullName)):lower()
@@ -750,6 +748,8 @@ function FG:FindGroupUnitByName(targetName)
         end
         if matchCount == 1 then
             return matchUnit, matchMember
+        elseif matchCount > 1 then
+            return nil, nil, true
         end
     end
     return nil, nil
@@ -758,8 +758,9 @@ end
 -- Resolves any inbound sender name to the exact canonical fullName from GetGroupMembers() when present
 function FG:ResolveGroupName(targetName)
     if not targetName then return nil end
-    if self:IsMe(targetName) then return self:GetMyFullName() end
-    local _, member = self:FindGroupUnitByName(targetName)
+    if self:ShortName(targetName) ~= targetName and self:IsMe(targetName) then return self:GetMyFullName() end
+    local _, member, ambiguous = self:FindGroupUnitByName(targetName)
+    if ambiguous then return nil end
     if member and member.fullName then
         return member.fullName
     end
@@ -1342,7 +1343,11 @@ SlashCmdList["GAMBLEMATE"] = function(input)
         if FG.UI_Stats then FG.UI_Stats:Toggle() end
     elseif cmd == "host" then
         if FG.UI_Main then FG.UI_Main:Show() end
-        if FG.Games then FG.Games:ClaimHost() end
+        if FG.Games and FG.Games:HasActiveSession() then
+            FG:PrintError("Close the current table before hosting another.")
+        elseif FG.Games then
+            FG.Games:ClaimHost()
+        end
     elseif cmd == "sync" or cmd == "ping" then
         if FG.Comm then FG.Comm:PingGroup(true) end
     elseif cmd == "debugsync" then
@@ -1365,7 +1370,7 @@ SlashCmdList["GAMBLEMATE"] = function(input)
         if sz then
             FG:ToggleSimMode(true, sz, false)
         else
-            FG:ToggleSimMode(nil, nil, false)
+            FG:ToggleSimMode(FG.simAsPlayer or nil, nil, false)
         end
     elseif cmd == "simplayer" or cmd == "player" or cmd == "simp" then
         local arg = (input or ""):match("^%s*%S+%s+(%d+)")

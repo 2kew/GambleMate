@@ -518,22 +518,27 @@ function Ledger:GetLocalProfitCurve(maxPoints)
     -- History is stored newest-first; walk oldest-to-newest to compute cumulative P/L curve
     local allPts = { 0 }
     local cum = 0
+    local metadata = { { round = 0 } }
     for i = #hist, 1, -1 do
         cum = cum + (tonumber(hist[i].netCopper) or 0)
         table.insert(allPts, cum)
+        metadata[#allPts] = { round = #hist - i + 1, game = hist[i].game, ts = hist[i].ts, net = hist[i].netCopper }
     end
     if #allPts <= limit then
-        return allPts
+        return allPts, metadata
     end
     -- Downsample evenly while preserving start (0) and exact latest net value
     local out = { allPts[1] }
+    local sampled = { metadata[1] }
     local span = #allPts - 1
     for k = 1, limit - 2 do
         local idx = math.floor(1 + (k / (limit - 1)) * span + 0.5)
         table.insert(out, allPts[math.max(1, math.min(#allPts, idx))])
+        table.insert(sampled, metadata[idx])
     end
     table.insert(out, allPts[#allPts])
-    return out
+    table.insert(sampled, metadata[#metadata])
+    return out, sampled
 end
 
 function Ledger:BuildMyGuildProfile()
@@ -559,6 +564,7 @@ function Ledger:BuildMyGuildProfile()
     end
     local totalWon = sum.totalWonCopper or 0
     local totalLost = sum.totalLostCopper or 0
+    local curve, rounds = self:GetLocalProfitCurve(24)
     return {
         name = FG:GetMyFullName(),
         class = cls or "WARRIOR",
@@ -572,7 +578,7 @@ function Ledger:BuildMyGuildProfile()
         biggestWinCopper = sum.biggestWinCopper or 0,
         biggestLossCopper = sum.biggestLossCopper or 0,
         byGame = byGame,
-        curve = self:GetLocalProfitCurve(24),
+        curve = curve, rounds = rounds,
         lastSeen = (time and time()) or 0,
         online = true,
         isMe = true,
@@ -599,6 +605,10 @@ function Ledger:SerializeGuildProfile(prof)
     for i = 1, #(prof.curve or {}) do
         cParts[i] = tostring(math.floor(tonumber(prof.curve[i]) or 0))
     end
+    local meta = {}
+    for i, point in ipairs(prof.rounds or {}) do
+        meta[i] = table.concat({ point.round or 0, point.game or "", point.ts or 0, point.net or 0 }, ",")
+    end
     return table.concat({
         FG.VERSION or "2.2",
         tostring(prof.class or "WARRIOR"),
@@ -612,6 +622,7 @@ function Ledger:SerializeGuildProfile(prof)
         tostring(prof.biggestLossCopper or 0),
         table.concat(gParts, "~"),
         table.concat(cParts, ","),
+        table.concat(meta, "~"),
     }, "|")
 end
 
@@ -647,6 +658,13 @@ function Ledger:DeserializeGuildProfile(senderName, payload)
         end
     end
     if #curve == 0 then curve = { 0, totalWon - totalLost } end
+    local rounds = {}
+    for i, raw in ipairs(FG:Split(parts[13] or "", "~")) do
+        local f = FG:Split(raw, ",")
+        if i <= #curve and tonumber(f[1]) then
+            rounds[i] = { round = tonumber(f[1]), game = f[2], ts = tonumber(f[3]), net = tonumber(f[4]) }
+        end
+    end
 
     return {
         name = norm,
@@ -663,6 +681,7 @@ function Ledger:DeserializeGuildProfile(senderName, payload)
         biggestLossCopper = tonumber(parts[10]) or 0,
         byGame = byGame,
         curve = curve,
+        rounds = rounds,
         lastSeen = (time and time()) or 0,
         online = true,
     }
@@ -670,7 +689,9 @@ end
 
 function Ledger:GetGuildRosterStore()
     if not FG.db then FG:InitDB() end
-    local guildKey = (GetGuildInfo and GetGuildInfo("player")) or "DEFAULT"
+    local guild = GetGuildInfo and GetGuildInfo("player")
+    if not guild then return {} end
+    local guildKey = FG:GetRealmNameSafe() .. ":" .. guild
     FG.db.guildRosters = FG.db.guildRosters or {}
     FG.db.guildRosters[guildKey] = FG.db.guildRosters[guildKey] or {}
     return FG.db.guildRosters[guildKey]
@@ -797,16 +818,20 @@ function Ledger:GetSortedGuildLeaderboard()
         -- Build live online lookup from WoW guild roster
         local onlineMap = {}
         local nGuild = (GetNumGuildMembers and GetNumGuildMembers()) or 0
+        local complete = nGuild > 0
         for i = 1, nGuild do
             local gName, _, _, _, _, _, _, _, isOnline = GetGuildRosterInfo(i)
             if gName then
                 local norm = FG:NormalizeName(gName)
-                if norm then onlineMap[norm] = isOnline and true or false end
+                if norm then onlineMap[norm] = isOnline and true or false else complete = false end
+            else complete = false
             end
         end
         local store = self:GetGuildRosterStore()
         for nm, rec in pairs(store) do
-            if not FG:IsMe(nm) then
+            if complete and onlineMap[nm] == nil then
+                store[nm] = nil
+            elseif not FG:IsMe(nm) then
                 rec.online = onlineMap[nm] and true or false
                 table.insert(list, rec)
             end

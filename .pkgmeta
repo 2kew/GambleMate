@@ -5,6 +5,7 @@ ignore:
   - .gitignore
   - .pkgmeta
   - docs
+  - tests
   - "*.zip"
   - "*.png"
   - "*.jpg"

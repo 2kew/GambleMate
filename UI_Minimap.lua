@@ -167,6 +167,9 @@ function MinimapUI:Init()
                 local lc = turnMe and T.C.emeraldText or T.C.azureText
                 GameTooltip:AddLine(line, lc[1], lc[2], lc[3])
             end
+            if st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL then
+                GameTooltip:AddLine("Animated dice · Host rolls are labeled", T.C.muted[1], T.C.muted[2], T.C.muted[3])
+            end
         elseif FG.simMode then
             GameTooltip:AddLine("Simulator Mode active", T.C.violetText[1], T.C.violetText[2], T.C.violetText[3])
         end

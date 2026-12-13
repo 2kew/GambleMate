@@ -303,6 +303,9 @@ function UI:BuildFrame()
     f:SetMovable(true)
     f:EnableMouse(true)
     f:SetClampedToScreen(true)
+    f:RegisterEvent("DISPLAY_SIZE_CHANGED")
+    f:RegisterEvent("UI_SCALE_CHANGED")
+    f:SetScript("OnEvent", function() self:Refresh() end)
     T:WindowShell(f)
 
     if FG.db and FG.db.settings and FG.db.settings.windowPos then
@@ -420,6 +423,7 @@ end
 function UI:BuildHeader(f)
     local T = FG.Theme
     local hdr = T:HeaderBar(f, 44, function(win)
+        self:Refresh()
         local point, _, relPoint, x, y = win:GetPoint()
         if FG.db and FG.db.settings then
             FG.db.settings.windowPos = { point, relPoint, x, y }
@@ -1039,11 +1043,12 @@ function UI:BuildContextStrip(parent)
     gName:SetFontObject(T.F.h2)
     gName:SetPoint("TOPLEFT", bar, "TOPLEFT", 48, -8)
     gName:SetJustifyH("LEFT")
+    gName:SetWidth(126)
     gName:SetWordWrap(false)
     bar.gameName = gName
 
     local phaseChip = T:Chip(bar, "LOBBY", "azure", { dot = true, height = 18 })
-    phaseChip:SetPoint("LEFT", gName, "RIGHT", 8, 0)
+    phaseChip:SetPoint("RIGHT", bar, "LEFT", 258, 10)
     bar.phaseChip = phaseChip
 
     local sub = bar:CreateFontString(nil, "OVERLAY")
@@ -1061,7 +1066,7 @@ function UI:BuildContextStrip(parent)
     bar.statBet:SetPoint("LEFT", bar, "LEFT", 268, 0)
 
     local changeBetBtn = T:Button(bar, "pill", "XS", "Edit", { width = 38, height = 18 })
-    changeBetBtn:SetPoint("LEFT", bar.statBet, "RIGHT", 2, 0)
+    changeBetBtn:SetPoint("TOPRIGHT", bar.statBet, "TOPRIGHT", 0, 4)
     changeBetBtn:SetTooltip("Change Table Buy-In", "Raise or lower the buy-in between rounds. Alerts all players so they can opt in, top up, or cash out.", "ANCHOR_BOTTOM")
     changeBetBtn:Hide()
     bar.changeBetBtn = changeBetBtn
@@ -1184,12 +1189,12 @@ function UI:BuildContextStrip(parent)
     end)
 
     bar.statPot = T:Stat(bar, "POT", "LEFT")
-    bar.statPot:SetWidth(88)
-    bar.statPot:SetPoint("LEFT", bar, "LEFT", 386, 0)
+    bar.statPot:SetWidth(76)
+    bar.statPot:SetPoint("LEFT", bar, "LEFT", 350, 0)
 
     bar.statPlayers = T:Stat(bar, "PLAYERS", "LEFT")
-    bar.statPlayers:SetWidth(54)
-    bar.statPlayers:SetPoint("LEFT", bar, "LEFT", 476, 0)
+    bar.statPlayers:SetWidth(64)
+    bar.statPlayers:SetPoint("LEFT", bar, "LEFT", 430, 0)
 
     -- Right controls: Roster Side-Drawer toggle + Post summary icon + End Table / Leave button
     local closeTbl = T:Button(bar, "danger", "S", "End Table", { width = 72, height = 24 })
@@ -1227,16 +1232,6 @@ function UI:BuildContextStrip(parent)
     rosterBtn:SetTooltip("Toggle Players Drawer", "Open or close the side Players & Bank Management drawer (opens automatically for Host).", "ANCHOR_BOTTOM")
     bar.rosterBtn = rosterBtn
 
-    local resumeBtn = T:Button(bar, "primary", "S", "Resume", { width = 62, height = 24 })
-    resumeBtn:SetPoint("RIGHT", rosterBtn, "LEFT", -6, 0)
-    resumeBtn:SetScript("OnClick", function()
-        FG:PlaySound("CLICK")
-        if FG.Games then FG.Games:ForceResumeCombat() end
-    end)
-    resumeBtn:SetTooltip("Force Resume Table", "Override a combat pause immediately (useful if a raid member is stuck in combat).", "ANCHOR_BOTTOM")
-    resumeBtn:Hide()
-    bar.resumeBtn = resumeBtn
-
     bar:Hide()
     self.contextStrip = bar
 end
@@ -1250,7 +1245,7 @@ function UI:IsRosterDrawerOpen()
     if self.rosterDrawerPref ~= nil then
         return self.rosterDrawerPref and true or false
     end
-    return isHost
+    return isHost and UIParent:GetWidth() >= 1080
 end
 
 function UI:RefreshContextStrip(st)
@@ -1260,7 +1255,7 @@ function UI:RefreshContextStrip(st)
     local info = FG.GAME_INFO[st.game] or { display = st.game, icon = FG.ICONS.COIN }
 
     bar.gameIcon:SetTexture(info.icon)
-    bar.gameName:SetText(info.display or info.name or st.game)
+    bar.gameName:SetText((st.game == FG.GAMES.POKER and "Texas Hold'em") or info.display or info.name or st.game)
 
     if st.paused then
         bar.phaseChip:SetTone("amber")
@@ -1296,9 +1291,6 @@ function UI:RefreshContextStrip(st)
         hostLine = hostLine .. "  " .. T:Hex("violet") .. "STEALTH|r"
     end
     bar.subLine:SetText(hostLine)
-    if bar.resumeBtn then
-        bar.resumeBtn:SetShown(st.paused and G:IsAuthority())
-    end
 
     bar.statBet:SetValue(FG:FormatMoneyUI(st.betCopper or 0, false, 11), T.C.text)
     local canEditBet = isHost and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT) and not G.closingCashoutMode
@@ -1310,7 +1302,12 @@ function UI:RefreshContextStrip(st)
     end
     bar.statPot:SetValue(FG:FormatMoneyUI(st.potCopper or 0, false, 11), T.C.goldText)
     local pCount = #(st.players or {})
-    local pStr = (st.game == FG.GAMES.POKER) and (pCount .. "/" .. G:GetPokerMaxSeats()) or tostring(pCount)
+    local pStr = tostring(pCount)
+    if st.game == FG.GAMES.POKER then
+        local seats = #G:GetSeatPlayers(false)
+        pStr = seats .. "/" .. G:GetPokerMaxSeats() .. (pCount > seats and (" (+" .. (pCount - seats) .. ")") or "")
+    end
+    bar.closeTblBtn:SetEnabledState(isHost or st.phase == FG.PHASE.LOBBY)
     bar.statPlayers:SetValue(pStr, T.C.text)
 
     if isHost and G.closingCashoutMode then
@@ -1324,7 +1321,7 @@ function UI:RefreshContextStrip(st)
     else
         bar.closeTblBtn:SetVariant("danger")
         bar.closeTblBtn:SetLabel("Leave")
-        bar.closeTblBtn:SetTooltip("Leave Table", "Leave your seat at the table.", "ANCHOR_BOTTOM")
+        bar.closeTblBtn:SetTooltip("Leave Table", st.phase == FG.PHASE.LOBBY and "Leave your seat at the table." or "Available in Lobby", "ANCHOR_BOTTOM")
     end
     local showPost = isHost and not G.closingCashoutMode
     bar.postBtn:SetShown(showPost)
@@ -1844,7 +1841,7 @@ function UI:RefreshBetBoard(st)
         return
     end
 
-    -- Mode A: Capped Games (Blackjack 4, Mount Derby 6, Deathroll 8, Slots 8, Texas Hold'em 9)
+    -- Mode A: Capped Games (Blackjack 4, Mount Derby 6, Deathroll 8, Slots 8, Texas Hold'em 5)
     local seats = G:GetSeatPlayers(false)
     local rails = G:GetRailPlayers(false)
     local maxS = G:GetMaxActiveSeats(st.game)
@@ -3537,7 +3534,7 @@ function UI:BuildStageDice(parent)
     rNameTxt:SetText("Waiting for roller...")
     self.diceRollerNameTxt = rNameTxt
 
-    -- Center 3D Tumbling Dice Table Felt (276 x 116)
+    -- Center Animated Dice Table Felt (276 x 116)
     local felt = CreateFrame("Frame", nil, p)
     felt:SetSize(276, 116)
     felt:SetPoint("LEFT", rCard, "RIGHT", 6, 0)
@@ -3547,7 +3544,7 @@ function UI:BuildStageDice(parent)
     feltLine:SetPoint("BOTTOM", felt, "BOTTOM", 0, 22)
     self.diceFelt = felt
 
-    -- Twin 3D-Beveled Tumbling Ivory Dice inside the felt track!
+    -- Twin Beveled Tumbling Ivory Dice inside the felt track!
     self.visualDie1 = CreateVisualDie(felt)
     self.visualDie1:SetPoint("CENTER", felt, "CENTER", -42, 4)
     self:SetDieFace(self.visualDie1, 6)
@@ -4584,7 +4581,7 @@ function UI:BuildActionBar(parent)
         FG:PlaySound("CLICK")
         FG.Games:HostForceTurn()
     end)
-    bar.skipBtn:SetTooltip("Skip AFK Player", "Host override to advance the current turn if a player is unresponsive.")
+    bar.skipBtn:SetTooltip("Skip AFK Player", "Advance an unresponsive player. In dice games this generates a local result labeled Host roll.")
     bar.skipBtn:Hide()
 
     -- Custom Poker Bet / Raise Popover (DIALOG strata, anchors cleanly above Action Bar)
@@ -4983,6 +4980,20 @@ function UI:RefreshActionBar(st)
         bar.sub:SetText(subTxt or "")
     end
 
+    if st.paused then
+        if self.pokerRaisePopover then self.pokerRaisePopover:Hide() end
+        if self.railPickPopover then self.railPickPopover:Hide() end
+        local who = st.pausedBy and st.pausedBy ~= "" and (" · " .. FG:ShortName(st.pausedBy)) or ""
+        SetStatus("amber", true, "Paused for combat" .. who, "Play resumes when combat ends.", T.C.amberText)
+        if G:IsAuthority() then
+            btns[1] = { label = "Resume", variant = "primary", width = 96,
+                ttTitle = "Resume play", ttBody = "Override this combat pause.",
+                onClick = function() G:ForceResumeCombat() end }
+        end
+        self:LayoutActionButtons(btns, false)
+        return
+    end
+
     -- 1. LOBBY PHASE
     if st.phase == FG.PHASE.LOBBY then
         if isHost then
@@ -5009,9 +5020,9 @@ function UI:RefreshActionBar(st)
                     and (" · " .. #shortNames .. " short (" .. table.concat(shortNames, ", ") .. " will spectate)")
                     or (" · Pot " .. FG:FormatMoneyPlain(st.potCopper or (entryNeed * funded)))
                 SetStatus(#shortNames > 0 and "amber" or "emerald", false, "Ready to deal",
-                    funded .. " betting" .. sitTag .. shortNote, T.C.text)
+                    chk.locked .. " betting" .. sitTag .. shortNote, T.C.text)
             else
-                SetStatus("amber", false, "Waiting for buy-ins",
+                SetStatus("amber", false, "Waiting for locked bets",
                     string.format("%d of %d funded · %s", funded, total, startReason or ""), T.C.text)
             end
 
@@ -5029,7 +5040,13 @@ function UI:RefreshActionBar(st)
                 end,
             })
 
-            if nextDep then
+            if me and not G:IsConfirmed(me) then
+                table.insert(btns, {
+                    label = "Lock Bet " .. FG:FormatMoneyPlain(entryNeed), variant = "gold",
+                    ttTitle = "Confirm your stake", ttBody = "Join this round as a player. Other players must lock their own bets.",
+                    onClick = function() G:SendNextRoundVote("CONT") end,
+                })
+            elseif nextDep then
                 local needAmt = nextNeed or nextDep.need or betNeed
                 table.insert(btns, {
                     label = "Collect: " .. FG:FirstName(nextDep.name), variant = "gold",
@@ -5048,7 +5065,7 @@ function UI:RefreshActionBar(st)
             end
 
             local hasWaiting = (chk.deciding > 0 or chk.unfunded > 0)
-            local startLbl = canStart and (hasWaiting and ("Force start · " .. funded) or ("Start round · " .. funded)) or "Start round"
+            local startLbl = canStart and (hasWaiting and ("Force start · " .. chk.locked) or ("Start round · " .. chk.locked)) or "Start round"
             if not canStart and startReason then
                 if startReason:find("even", 1, true) then
                     startLbl = "Need even teams"
@@ -5059,13 +5076,13 @@ function UI:RefreshActionBar(st)
                 elseif #startReason <= 18 then
                     startLbl = startReason
                 else
-                    startLbl = "Need funded"
+                    startLbl = "Need locked bets"
                 end
             end
             table.insert(btns, {
                 label = startLbl, variant = "primary", enabled = canStart,
                 ttTitle = canStart and (hasWaiting and "Force Start Round" or "Start Round") or "Cannot Start Yet",
-                ttBody = canStart and (hasWaiting and "Pass undecided players and start the round immediately with all funded players." or "Deal the round immediately.") or (startReason or "Waiting for players."),
+                ttBody = canStart and (hasWaiting and "Start with locked bets only. Undecided players will spectate." or "Deal the round immediately.") or (startReason or "Waiting for players."),
                 onClick = function()
                     FG:PlaySound("START")
                     G:StartGame()
@@ -5092,7 +5109,7 @@ function UI:RefreshActionBar(st)
                 if myBank > 0 then
                     table.insert(btns, {
                         label = "Cash out " .. FG:FormatMoneyPlain(myBank), variant = "secondary",
-                        onClick = function() FG:PlaySound("COIN"); FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBank) end,
+                        onClick = function() FG:PlaySound("COIN"); G:SendNextRoundVote("CASH"); FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBank) end,
                     })
                 else
                     table.insert(btns, {
@@ -5128,7 +5145,7 @@ function UI:RefreshActionBar(st)
                 if myBank > 0 then
                     table.insert(btns, {
                         label = "Cash out " .. FG:FormatMoneyPlain(myBank), variant = "gold",
-                        onClick = function() FG:PlaySound("COIN"); FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBank) end,
+                        onClick = function() FG:PlaySound("COIN"); G:SendNextRoundVote("CASH"); FG.Trade:OpenTradeWithPlayer(st.host, "CASHOUT", myBank) end,
                     })
                 end
                 table.insert(btns, {
@@ -5183,9 +5200,7 @@ function UI:RefreshActionBar(st)
             if isMyTurn and me then
                 local toCall = math.max(0, (pk.currentBet or 0) - (me.streetBet or 0))
                 local step = pk.betStep or G:GetPokerUnitCopper()
-                local avail = isHost
-                    and (FG.simMode and math.max((GetMoney and GetMoney()) or 0, (st.betCopper or 100000) * 10) or ((GetMoney and GetMoney()) or 0))
-                    or (me.bankCopper or 0)
+                local avail = isHost and G:GetHostLiquidityStatus().freeGold or (me.bankCopper or 0)
                 local maxAdd = math.max(0, avail - toCall)
                 local canRaise = ((pk.streetRaises or 0) < 2) and (maxAdd > 0)
                 SetStatus("emerald", true, "Your turn · " .. stName,
@@ -5201,6 +5216,7 @@ function UI:RefreshActionBar(st)
                 table.insert(btns, {
                     label = (toCall > 0) and ("Call " .. FG:FormatMoneyPlain(math.min(toCall, math.max(0, avail)))) or "Check",
                     variant = "secondary", width = 104,
+                    enabled = not isHost or toCall <= avail,
                     onClick = function()
                         if self.pokerRaisePopover then self.pokerRaisePopover:Hide() end
                         FG:PlaySound("CLICK"); G:SendAction(toCall > 0 and "CALL" or "CHECK")
@@ -5275,7 +5291,7 @@ function UI:RefreshActionBar(st)
                 local who = curTurn and (FG:ShortName(curTurn.name) .. " is rolling...") or "Resolving..."
                 if me and me.role == "RAIL" and me.backTarget and me.backTarget ~= "" then
                     SetStatus("azure", false, "Rail bet: " .. FG:ShortName(me.backTarget),
-                        who .. " · Range 1-" .. maxR .. " · Rail Pot " .. FG:FormatMoneyPlain(G:GetRailPotCopper()), T.C.text)
+                        who .. " · Range 1-" .. maxR .. " · Shared pot " .. FG:FormatMoneyPlain(st.potCopper), T.C.text)
                 else
                     SetStatus("azure", false, who, "Range 1-" .. maxR, T.C.text)
                 end
@@ -5447,6 +5463,7 @@ function UI:BuildSessionRoster(parent)
     local T = FG.Theme
     local drawer = CreateFrame("Frame", "GambleMateRosterDrawer", parent)
     drawer:SetSize(352, 640)
+    drawer:SetClampedToScreen(true)
     drawer:SetPoint("TOPLEFT", parent, "TOPRIGHT", 8, 0)
     drawer:EnableMouse(true)
     T:Shadow(drawer, 6)
@@ -5654,7 +5671,7 @@ function UI:RefreshSessionRoster(st)
                     statusStr = (p.side == 2) and (T:Hex("azure") .. "Team Azure|r") or (T:Hex("crimson") .. "Team Crimson|r")
                 end
             elseif (st.game == FG.GAMES.DICE or st.game == FG.GAMES.DEATHROLL) and p.roll then
-                statusStr = T:Hex("gold") .. "Roll " .. tostring(p.roll) .. "|r"
+                statusStr = T:Hex("gold") .. (p.forcedRoll and "Host roll " or "Roll ") .. tostring(p.roll) .. "|r"
             else
                 statusStr = T:Hex("muted") .. (p.resultText ~= "" and p.resultText or (p.status or "READY")) .. "|r"
             end
@@ -5901,7 +5918,7 @@ function UI:RefreshBankView(st)
 
         self.bankKpi2:SetLabel("FREE GOLD")
         local fCol = liq.canCover and T.C.emeraldText or T.C.crimsonText
-        self.bankKpi2:SetData(FG:FormatMoneyUI(liq.freeGold or 0, false, 13), "Bags minus escrow", fCol, liq.canCover and T.C.emerald or T.C.crimson)
+        self.bankKpi2:SetData(FG:FormatMoneyUI(liq.freeGold or 0, false, 13), "After escrow and wagers", fCol, liq.canCover and T.C.emerald or T.C.crimson)
 
         if FG.GAME_INFO[st.game] and FG.GAME_INFO[st.game].houseGame then
             self.bankKpi3:SetLabel("MAX EXPOSURE")
@@ -6298,6 +6315,9 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
     FG:PlaySound("DICE_TICK")
 
     local who = FG:ShortName(rollerName or "?")
+    local roller = FG.Games:GetPlayerEntry(rollerName)
+    self._lastDiceRoll.forced = roller and roller.forcedRoll
+    if self._lastDiceRoll.forced then who = who .. " (host roll)" end
     local ceiling = math.max(1, tonumber(maxRoll) or 1000)
     local target = tonumber(finalRoll) or 1
     local ticks = 0
@@ -6838,7 +6858,7 @@ function UI:TriggerModelAnim(box, animId)
         if mdl.SetPaused then pcall(mdl.SetPaused, mdl, false) end
         mdl:SetAnimation(ANIM_DEATH)
         -- Fallback lock in case a model doesn't fire OnAnimFinished on death
-        FG:After(1.10, function()
+        FG.Games:SchedulePausableAfter(mdl, 1.10, function()
             if mdl and mdl._fgAnimToken == tok and mdl._fgDead then
                 self:LockChampionCorpse(mdl)
             end
@@ -6854,7 +6874,7 @@ function UI:TriggerModelAnim(box, animId)
     -- Belt-and-suspenders fallback: always return to combat-ready idle stance so models NEVER freeze mid-swing!
     if animId ~= idleAnim and animId ~= ANIM_STAND and animId ~= ANIM_READY and animId ~= ANIM_CHEER then
         local resetDelay = (animId == ANIM_WOUND or animId == ANIM_CRIT) and 0.55 or 0.78
-        FG:After(resetDelay, function()
+        FG.Games:SchedulePausableAfter(mdl, resetDelay, function()
             if mdl and mdl._fgAnimToken == tok and not mdl._fgDead and mdl.SetAnimation then
                 mdl:SetAnimation(idleAnim)
             end
@@ -6916,9 +6936,19 @@ function UI:RenderBattleFrame(matchupId, hp1, hp2, logLine, winnerSide, dmg1, dm
     if self.battleLogTxt and logLine then self.battleLogTxt:SetText(logLine) end
 end
 
+function UI:BeginAnimation(game)
+    local st = FG.Games.state
+    if st.phase ~= FG.PHASE.PLAYING or st.game ~= game then return false end
+    local key = table.concat({ st.tableId, st.sessionId, game }, ":")
+    if self._animationKey == key then return false end
+    self._animationKey = key
+    return true
+end
+
 function UI:PlayBattleAnimation(battle)
     local T = FG.Theme
     if not battle or not battle.steps then return end
+    if not self:BeginAnimation(FG.GAMES.BATTLE) then return end
     if self.battleAnimTicker and self.battleAnimTicker.Cancel then
         self.battleAnimTicker:Cancel()
         self.battleAnimTicker = nil
@@ -7117,8 +7147,14 @@ function UI:PlayBattleAnimation(battle)
             end
         end
 
-        self._battleFxTicker = FG:NewTicker(0.03, function()
-            if self._battleRunId ~= runId then return end
+        local fxTicker
+        fxTicker = FG:NewTicker(0.03, function()
+            if self._battleRunId ~= runId then
+                if fxTicker and fxTicker.Cancel then fxTicker:Cancel() end
+                if self._battleFxTicker == fxTicker then self._battleFxTicker = nil end
+                return
+            end
+            if FG.Games:IsCombatPaused() then return end
             tick = tick + 1
 
             -- 1. Pre-impact motion (Melee charge / 3D Spell missile flight / Burst channel)
@@ -7285,13 +7321,15 @@ function UI:PlayBattleAnimation(battle)
                 self:HideSpellModel(self.battleImpactMdl)
                 if self.battleProj then self.battleProj:Hide() end
                 if self.battleImpact then self.battleImpact:Hide() end
-                self._battleFxTicker = nil
+                if fxTicker and fxTicker.Cancel then fxTicker:Cancel() end
+                if self._battleFxTicker == fxTicker then self._battleFxTicker = nil end
             end
-        end, totalTicks)
+        end)
+        self._battleFxTicker = fxTicker
     end
 
     -- Brief 0.55s opening face-off beat, then 1.75s per exchange (pauses cleanly on combat!)
-    FG:After(0.55, function()
+    FG.Games:SchedulePausableAfter("battle_open", 0.55, function()
         self._battlePendingStart = false
         if self._battleRunId ~= runId then return end
         local startedFirst = false
@@ -7405,6 +7443,8 @@ function UI:Refresh()
     local showTable = hasSession and (self.activeMainView == "TABLE")
     local showBank = hasSession and (self.activeMainView == "BANK")
     local showDrawer = showTable and self:IsRosterDrawerOpen()
+    local wantsMeter = showTable and G.state.game == FG.GAMES.TUG and G.state.phase ~= FG.PHASE.LOBBY and not self._tugMeterDismissed
+    self._meterFits = T:FitTableDocks(self.frame, showDrawer, wantsMeter)
 
     -- Strictly SetShown (NEVER hide & re-show already visible panels so 3D models stay alive!)
     self.soloPanel:SetShown(not inGroup)
@@ -7493,7 +7533,7 @@ function UI:RefreshStage(st)
         self:SetTugKeyboardActive(false)
     end
     if self.tugMeter then
-        if isTug and (st.phase == FG.PHASE.PLAYING or st.phase == FG.PHASE.PAYOUT) and not self._tugMeterDismissed then
+        if self._meterFits and isTug and (st.phase == FG.PHASE.PLAYING or st.phase == FG.PHASE.PAYOUT) and not self._tugMeterDismissed then
             self.tugMeter:Show()
             self:RefreshTugMeter(st)
         else
@@ -7805,12 +7845,12 @@ function UI:RefreshStageLobby(st)
     elseif st.game == FG.GAMES.DEATHROLL then
         table.insert(chips, { "START 1-" .. G:GetDeathrollStartMax(), "neutral" })
         table.insert(chips, { string.upper(G:GetDeathrollModeLabel()), "crimson" })
-        table.insert(chips, { "8 SEATS + RAIL POT", "azure" })
+        table.insert(chips, { "8 SEATS · SHARED POT", "azure" })
     elseif st.game == FG.GAMES.POKER then
         local unitStr = string.upper(FG:FormatMoneyPlain(G:GetPokerUnitCopper()))
         table.insert(chips, { "ANTE " .. unitStr, "gold" })
         table.insert(chips, { "BET/RAISE " .. unitStr, "emerald" })
-        table.insert(chips, { "9 SEATS + RAIL POT", "azure" })
+        table.insert(chips, { "5 SEATS + RAIL POT", "azure" })
         table.insert(chips, { st.pokerHostPlays and "HOST PLAYS" or "DEALER ONLY", "neutral" })
         table.insert(chips, { "2 RAISES / STREET", "neutral" })
     elseif st.game == FG.GAMES.DICE then
@@ -8406,7 +8446,7 @@ function UI:RefreshStageDice(st)
             local col = isOne and T.C.crimsonText or T.C.goldText
             self.diceRollNumTxt:SetTextColor(col[1], col[2], col[3], 1)
             self.diceRollNumTxt:SetText(tostring(lr.roll))
-            self.diceRollWhoTxt:SetText(FG:ShortName(lr.player) .. " · 1-" .. (lr.max or maxR))
+            self.diceRollWhoTxt:SetText(FG:ShortName(lr.player) .. (lr.forced and " (host roll)" or "") .. " · 1-" .. (lr.max or maxR))
         else
             self.diceRollNumTxt:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
             self.diceRollNumTxt:SetText("1 - " .. maxR)
@@ -8438,7 +8478,7 @@ function UI:RefreshStageDice(st)
         table.insert(chips, { "ALIVE " .. alive .. "/" .. #drSeats, "gold" })
         local rPot = G:GetRailPotCopper()
         if rPot > 0 then
-            table.insert(chips, { "RAIL POT " .. FG:FormatMoneyPlain(rPot), "azure" })
+            table.insert(chips, { "RAIL IN POT " .. FG:FormatMoneyPlain(rPot), "azure" })
         elseif #outNames > 0 then
             table.insert(chips, { "OUT: " .. table.concat(outNames, ", "), "crimson" })
         end
@@ -8553,10 +8593,11 @@ function UI:StartRaceWinnerSparkles(topY, laneH)
     local halfH = math.max(6, math.floor(laneH * 0.38))
 
     self.raceSparkleTicker = FG:NewTicker(0.05, function()
-        if not self.stageRace or not self.stageRace:IsShown() then
+        if not self.stageRace or not self.stageRace:IsVisible() then
             self:StopRaceWinnerSparkles()
             return
         end
+        if FG.Games:IsCombatPaused() then return end
         t = t + 0.05
         -- Gentle pulsing golden aura on winning row
         local pulse = 0.12 + 0.14 * (0.5 + 0.5 * math.sin(t * 4.4))
@@ -8673,11 +8714,11 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             lane.rail:Show()
 
             -- Position 3D Mount Model smoothly along the open track (x = 172..568, never blocked by nameplates!)
-            local mdlH = math.min(96, math.max(58, laneH + 32))
+            local mdlH = math.min(96, laneH - 2)
             local mdlW = math.floor(mdlH * 1.32)
             lane.model:SetSize(mdlW, mdlH)
             lane.model:ClearAllPoints()
-            lane.model:SetPoint("CENTER", self.raceTrack, "TOPLEFT", mx, midY + 4)
+            lane.model:SetPoint("CENTER", self.raceTrack, "TOPLEFT", mx, midY)
             lane.model:Show()
 
             -- Compact Lane Nameplate inside dedicated left Starting-Stall Column (highlights YOUR BET with emerald border + gold *!)
@@ -8696,7 +8737,10 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             local evTxt = eventTexts and eventTexts[i] or nil
             if evTxt and evTxt ~= "" then
                 lane.popTxt:ClearAllPoints()
-                lane.popTxt:SetPoint("BOTTOM", self.raceOverlay, "TOPLEFT", math.max(176, math.min(548, mx)), midY + 12)
+                local tagX = mx < 462 and (mx + mdlW / 2 + 46) or (mx - mdlW / 2 - 46)
+                lane.popTxt:SetSize(90, math.min(20, laneH - 2))
+                lane.popTxt:SetWordWrap(false)
+                lane.popTxt:SetPoint("CENTER", self.raceOverlay, "TOPLEFT", math.max(210, math.min(550, tagX)), midY)
                 lane.popTxt:SetText(evTxt)
                 lane.popTxt:Show()
                 if (mx - 18) > (gateX + 8) and (evTxt:find("TURBO", 1, true) or evTxt:find("NITRO", 1, true) or evTxt:find("SPRINT", 1, true)) then
@@ -8747,7 +8791,7 @@ function UI:LoadRaceModels(players, animId)
             lane.model:Show()
             local ok = self:ApplyChampionModel(lane.model, {
                 displayId = mt.displayId,
-                camScale = (mt.camScale or 1.04) + 0.14,
+                camScale = (mt.camScale or 1.04) + (#players >= 5 and 0.26 or 0.14),
                 posZ = mt.posZ or -0.05,
                 icon = mt.icon,
                 idleAnim = animId or ANIM_STAND,
@@ -8763,6 +8807,7 @@ function UI:PlayRaceAnimation(race)
     local G = FG.Games
     local st = G.state
     if not race or not race.racers or not st or not st.players then return end
+    if not self:BeginAnimation(FG.GAMES.RACE) then return end
     if self.raceAnimTicker and self.raceAnimTicker.Cancel then
         self.raceAnimTicker:Cancel()
         self.raceAnimTicker = nil
@@ -8790,7 +8835,7 @@ function UI:PlayRaceAnimation(race)
     local surgeTags = { "TURBO!", "NITRO!", "SPRINT!" }
     local stumbleTags = { "TRIPPED!", "ATE GRASS!", "LAGGED!" }
 
-    FG:After(0.70, function()
+    G:SchedulePausableAfter("race_open", 0.70, function()
         self._racePendingStart = false
         if self._raceRunId ~= runId then return end
 
@@ -9021,6 +9066,10 @@ function UI:ApplyTugPlayerModel(mdl, fullName, facingRad, animId)
     return true
 end
 
+local function TugOverflow(list)
+    return #list > 4 and ("  +" .. (#list - 4) .. " more") or ""
+end
+
 function UI:RefreshLobbyTug(st)
     local T = FG.Theme
     local G = FG.Games
@@ -9032,10 +9081,10 @@ function UI:RefreshLobbyTug(st)
     local even = (r1 >= 1 and r1 == r2)
 
     if self.lobbyTugTitle1 then
-        self.lobbyTugTitle1:SetText(string.format("%sTEAM CRIMSON (%d)|r", T:Hex("crimson"), r1))
+        self.lobbyTugTitle1:SetText(string.format("%sTEAM CRIMSON (%d)|r", T:Hex("crimson"), r1) .. TugOverflow(all1))
     end
     if self.lobbyTugTitle2 then
-        self.lobbyTugTitle2:SetText(string.format("%s(%d) TEAM AZURE|r", T:Hex("azure"), r2))
+        self.lobbyTugTitle2:SetText(string.format("%s(%d) TEAM AZURE|r", T:Hex("azure"), r2) .. TugOverflow(all2))
     end
     if self.lobbyTugVsChip then
         self.lobbyTugVsChip:SetTone(even and "emerald" or "crimson")
@@ -9146,6 +9195,7 @@ function UI:LayoutTugModelsAndRope(t1, t2, ropePos, winSide, shakeX)
 end
 
 function UI:OnTugStarted(tug)
+    if not self:BeginAnimation(FG.GAMES.TUG) then return end
     self._loadedTugSession = nil
     self._tugLocalShake = 0
     self._tugMeterDismissed = false
@@ -9238,10 +9288,10 @@ function UI:RefreshStageTug(st)
     self:LayoutTugModelsAndRope(t1, t2, tg.ropePos or 0, tg.winnerSide or 0, 0)
 
     if self.tugScore1 then
-        self.tugScore1:SetText(string.format("%sTEAM CRIMSON · %d|r", T:Hex("crimson"), tg.p1 or 0))
+        self.tugScore1:SetText(string.format("%sTEAM CRIMSON · %d|r", T:Hex("crimson"), tg.p1 or 0) .. TugOverflow(t1))
     end
     if self.tugScore2 then
-        self.tugScore2:SetText(string.format("%s%d · TEAM AZURE|r", T:Hex("azure"), tg.p2 or 0))
+        self.tugScore2:SetText(string.format("%s%d · TEAM AZURE|r", T:Hex("azure"), tg.p2 or 0) .. TugOverflow(t2))
     end
     if self.tugTimerChip then
         if isCountdown then
