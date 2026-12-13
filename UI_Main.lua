@@ -135,8 +135,7 @@ function UI:Toggle()
     if self.frame:IsShown() then
         self.frame:Hide()
     else
-        self.frame:Show()
-        self:Refresh()
+        self:Show()
     end
 end
 
@@ -144,6 +143,12 @@ function UI:Show()
     if self.frame then
         self.frame:Show()
         self:Refresh()
+        if not FG.simMode and FG:IsInRealGroup() and FG.Comm and FG.Comm.ScheduleAutoPing then
+            local s, tot = FG.Comm:GetSyncedCount()
+            if tot > 1 and s < tot then
+                FG.Comm:ScheduleAutoPing(0.25)
+            end
+        end
     end
 end
 

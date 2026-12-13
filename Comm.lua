@@ -11,6 +11,12 @@ Comm._msgSeq = 0
 Comm._salt = string.format("%x", math.random(4096, 65535))
 Comm._sendQueue = {}
 Comm._draining = false
+Comm._wasInGroup = false
+Comm._lastAutoPing = 0
+Comm._lastMemberCount = 0
+Comm._prefixOk = false
+Comm._debugSync = false
+Comm._lastSendStatus = "none"
 
 local MAX_CHUNK_PAYLOAD = 200 -- Safely under WoW's 255-byte addon message cap
 local MAX_CHUNKS = 50
@@ -34,34 +40,51 @@ local ALLOWED_GUILD_TYPES = {
 
 local function RegisterPrefix(prefix)
     if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix then
-        return C_ChatInfo.RegisterAddonMessagePrefix(prefix)
+        local ok = C_ChatInfo.RegisterAddonMessagePrefix(prefix)
+        return (ok == true or ok == 0 or ok == nil)
     elseif RegisterAddonMessagePrefix then
-        return RegisterAddonMessagePrefix(prefix)
+        local ok = RegisterAddonMessagePrefix(prefix)
+        return (ok ~= false)
     end
     return false
 end
 
 local function SendRawAddonMessage(prefix, msg, channel, target)
     if C_ChatInfo and C_ChatInfo.SendAddonMessage then
-        local ok = C_ChatInfo.SendAddonMessage(prefix, msg, channel, target)
-        -- WoW returns true (bool) or 0 (Enum.SendAddonMessageResult.Success)
-        return (ok == true or ok == 0)
+        local ok
+        if target ~= nil then
+            ok = C_ChatInfo.SendAddonMessage(prefix, msg, channel, target)
+        else
+            ok = C_ChatInfo.SendAddonMessage(prefix, msg, channel)
+        end
+        -- Classic / Retail: true, 0 (Enum.SendAddonMessageResult.Success), or nil = sent; false or err > 0 = failed
+        local success = (ok == true or ok == 0 or ok == nil)
+        return success, ok
     elseif SendAddonMessage then
-        SendAddonMessage(prefix, msg, channel, target)
-        return true
+        if target ~= nil then
+            SendAddonMessage(prefix, msg, channel, target)
+        else
+            SendAddonMessage(prefix, msg, channel)
+        end
+        return true, "legacy"
     end
-    return false
+    return false, "no_api"
 end
 
 function Comm:Init()
-    RegisterPrefix(FG.PREFIX)
+    self._prefixOk = RegisterPrefix(FG.PREFIX)
     self._salt = string.format("%x", math.random(4096, 65535))
 
     self.frame = CreateFrame("Frame", "GambleMateCommFrame")
     self.frame:RegisterEvent("CHAT_MSG_ADDON")
+    self.frame:RegisterEvent("PLAYER_LOGIN")
     self.frame:SetScript("OnEvent", function(_, event, prefix, text, channel, sender)
         if event == "CHAT_MSG_ADDON" and prefix == FG.PREFIX then
             self:OnAddonMessage(text, channel, sender)
+        elseif event == "PLAYER_LOGIN" then
+            self._prefixOk = RegisterPrefix(FG.PREFIX)
+            local meNow = FG:GetMyFullName()
+            self.syncedPeers[meNow] = { version = FG.VERSION, lastSeen = GetTime and GetTime() or 0 }
         end
     end)
 
@@ -99,7 +122,7 @@ function Comm:RegisterHandler(msgType, fn)
 end
 
 function Comm:MarkPeerSynced(fullName, version, forceNotify)
-    local norm = FG:NormalizeName(fullName)
+    local norm = FG:ResolveGroupName(fullName)
     if not norm then return end
     local prev = self.syncedPeers[norm]
     local isNew = (prev == nil) or (version and prev.version ~= version)
@@ -113,11 +136,50 @@ function Comm:MarkPeerSynced(fullName, version, forceNotify)
 end
 
 function Comm:IsPeerSynced(fullName)
-    local norm = FG:NormalizeName(fullName)
+    local norm = FG:ResolveGroupName(fullName)
     if not norm then return false end
     if FG:IsMe(norm) then return true end
     if FG.simMode and FG:IsSimBot(norm) then return true end
-    return self.syncedPeers[norm] ~= nil
+    if self.syncedPeers[norm] ~= nil then return true end
+    -- Fallback short-name match in case peer synced before realm name resolved
+    local targetShort = FG:ShortName(norm):lower()
+    if targetShort ~= "" and targetShort ~= "?" then
+        for peerName in pairs(self.syncedPeers) do
+            if FG:ShortName(peerName):lower() == targetShort then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function Comm:ScheduleAutoPing(delaySec)
+    if FG.simMode or not FG:IsInRealGroup() then return end
+    local now = GetTime and GetTime() or 0
+    if (now - (self._lastAutoPing or 0)) < 2.2 then return end
+    self._lastAutoPing = now
+    FG:After(delaySec or 0.8, function()
+        if FG.simMode or not FG:IsInRealGroup() then return end
+        self:PingGroup(false)
+    end)
+end
+
+function Comm:ToggleDebugSync()
+    self._debugSync = not self._debugSync
+    local ch = FG:GetAddonChannel() or "NONE"
+    local members = FG:GetGroupMembers()
+    local mList = {}
+    for i = 1, #members do
+        table.insert(mList, members[i].fullName .. (self:IsPeerSynced(members[i].fullName) and "[SYNC]" or "[NO]"))
+    end
+    FG:Print(string.format("Sync Debug %s | prefix=%s (%s) | ch=%s | me=%s | lastSend=%s",
+        self._debugSync and (FG.COLORS.GREEN .. "ON|r") or (FG.COLORS.ORANGE .. "OFF|r"),
+        tostring(FG.PREFIX), tostring(self._prefixOk), tostring(ch),
+        tostring(FG:GetMyFullName()), tostring(self._lastSendStatus)))
+    FG:Print("Roster (" .. #members .. "): " .. table.concat(mList, ", "))
+    if FG:IsInRealGroup() then
+        self:PingGroup(true)
+    end
 end
 
 function Comm:GetSyncedCount()
@@ -135,6 +197,8 @@ function Comm:OnGroupChanged()
     if FG.simMode then return end
     local inGroup = FG:IsInActiveGroup()
     if not inGroup then
+        self._wasInGroup = false
+        self._lastMemberCount = 0
         local me = FG:GetMyFullName()
         self.syncedPeers = {
             [me] = { version = FG.VERSION, lastSeen = GetTime and GetTime() or 0 },
@@ -146,22 +210,50 @@ function Comm:OnGroupChanged()
         return
     end
 
-    -- Prune peers who left the group
+    local justJoined = not self._wasInGroup
+    self._wasInGroup = true
+
+    -- Prune peers who left the group (also check shortName so realm-format diffs never falsely prune!)
     local activeMap = {}
+    local activeShort = {}
     local members = FG:GetGroupMembers()
+    local hasUnsynced = false
     for i = 1, #members do
         activeMap[members[i].fullName] = true
+        activeShort[FG:ShortName(members[i].fullName):lower()] = true
+        if not self:IsPeerSynced(members[i].fullName) then
+            hasUnsynced = true
+        end
     end
     local changed = false
     for peerName in pairs(self.syncedPeers) do
-        if not activeMap[peerName] and not FG:IsMe(peerName) then
+        local pShort = FG:ShortName(peerName):lower()
+        if not activeMap[peerName] and not activeShort[pShort] and not FG:IsMe(peerName) then
             self.syncedPeers[peerName] = nil
             changed = true
         end
     end
 
+    local countGrew = (#members > (self._lastMemberCount or 0))
+    self._lastMemberCount = #members
+
     if changed then
         FG:FireCallback("PEERS_UPDATED")
+    end
+
+    -- Auto-ping when joining a party/raid or when a new unsynced member joins!
+    if justJoined or (countGrew and hasUnsynced) then
+        self:ScheduleAutoPing(0.8)
+        if justJoined then
+            -- Follow-up ping once roster units finish loading off "Unknown"
+            FG:After(3.2, function()
+                if FG.simMode or not FG:IsInRealGroup() then return end
+                local s, tot = self:GetSyncedCount()
+                if tot > 1 and s < tot then
+                    self:PingGroup(false)
+                end
+            end)
+        end
     end
 end
 
@@ -222,7 +314,15 @@ function Comm:DrainQueue()
     end
 
     self._draining = true
-    local ok = SendRawAddonMessage(FG.PREFIX, item.wire, item.channel, item.target)
+    if not self._prefixOk then
+        self._prefixOk = RegisterPrefix(FG.PREFIX)
+    end
+    local ok, rawRes = SendRawAddonMessage(FG.PREFIX, item.wire, item.channel, item.target)
+    self._lastSendStatus = tostring(item.msgType or "?") .. "@" .. tostring(item.channel) .. "=" .. tostring(rawRes)
+    if self._debugSync then
+        FG:Print(string.format("[SYNC TX] %s via %s (tgt=%s) -> ok=%s res=%s",
+            tostring(item.msgType), tostring(item.channel), tostring(item.target or "-"), tostring(ok), tostring(rawRes)))
+    end
     if ok then
         table.remove(self._sendQueue, 1)
     else
@@ -340,14 +440,21 @@ function Comm:OnAddonMessage(text, channel, sender)
         return
     end
 
-    local normSender = FG:NormalizeName(sender)
+    local normSender = FG:ResolveGroupName(sender)
     if not normSender then return end
 
-    -- Group channels require sender to be in current Party/Raid; GUILD channel is verified by WoW server!
-    if not isGuild then
+    if self._debugSync then
+        FG:Print(string.format("[SYNC RX] ch=%s raw=%s norm=%s body=%s",
+            tostring(channel), tostring(sender), tostring(normSender), string.sub(tostring(text), 1, 36)))
+    end
+
+    -- WHISPER requires sender to be in current Party/Raid; PARTY/RAID/INSTANCE_CHAT/GUILD are already server-verified by WoW!
+    if isWhisper then
         if not FG:IsMe(normSender) and not FG:IsPlayerInGroup(normSender) then
             return
         end
+    end
+    if not isGuild then
         -- Silently update lastSeen (only fires PEERS_UPDATED if brand new peer!)
         self:MarkPeerSynced(normSender, nil, false)
     end

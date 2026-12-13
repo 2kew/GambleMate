@@ -1193,7 +1193,7 @@ function Games:Init()
     end)
 
     FG.Comm:RegisterHandler("HOST_END", function(sender, payload)
-        if self.state.host and FG:NormalizeName(sender) == self.state.host then
+        if self.state.host and FG:SamePlayer(sender, self.state.host) then
             local tid = tonumber(payload)
             if tid and tid > 0 and self.state.tableId and self.state.tableId ~= tid then
                 return
@@ -1404,7 +1404,7 @@ end
 
 function Games:OnReceivePause(sender, payload)
     if self:IsAuthority() then return end
-    if not self.state or not self.state.host or FG:NormalizeName(sender) ~= self.state.host then return end
+    if not self.state or not self.state.host or not FG:SamePlayer(sender, self.state.host) then return end
     local parts = FG:Split(tostring(payload or ""), "|")
     local want = (parts[1] == "1")
     local who = FG:UnescapeField(parts[2] or "")
@@ -1511,6 +1511,11 @@ function Games:GetPlayerEntry(name)
     if not norm then return nil, nil end
     for i = 1, #self.state.players do
         if self.state.players[i].name == norm then
+            return self.state.players[i], i
+        end
+    end
+    for i = 1, #self.state.players do
+        if FG:SamePlayer(self.state.players[i].name, norm) then
             return self.state.players[i], i
         end
     end
@@ -4183,7 +4188,7 @@ end
 
 function Games:OnReceiveTugSync(sender, payload)
     if self:IsAuthority() then return end
-    if not self.state or not self.state.host or FG:NormalizeName(sender) ~= self.state.host then return end
+    if not self.state or not self.state.host or not FG:SamePlayer(sender, self.state.host) then return end
     if self.state.game ~= FG.GAMES.TUG or self.state.phase ~= FG.PHASE.PLAYING then return end
     local parts = FG:Split(tostring(payload or ""), "|")
     if #parts < 7 then return end
@@ -5467,12 +5472,11 @@ function Games:OnReceiveState(sender, payload)
 
     local newState = self:DeserializeState(payload)
     if not newState or not newState.host then return end
-    local normSender = FG:NormalizeName(sender)
-    if normSender ~= FG:NormalizeName(newState.host) then return end
+    if not FG:SamePlayer(sender, newState.host) then return end
 
     -- Table authority & monotonic revision check:
     if self:HasActiveSession() and self.state.host then
-        if self.state.host ~= newState.host then
+        if not FG:SamePlayer(self.state.host, newState.host) then
             -- Refuse hijack while our pinned host is still in the group!
             if FG:IsPlayerInGroup(self.state.host) then
                 return

@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.4.0"
+FG.VERSION = "2.4.1"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -331,7 +331,23 @@ function FG:IsMe(name)
     local norm = self:NormalizeName(name)
     local me = self:GetMyFullName()
     if not norm or not me then return false end
-    return norm == me or norm:lower() == me:lower()
+    if norm == me or norm:lower() == me:lower() then return true end
+    -- Also match same character name if realm string format differs on custom/Classic realms
+    local s1 = self:ShortName(norm):lower()
+    local s2 = self:ShortName(me):lower()
+    return (s1 ~= "" and s1 ~= "?" and s1 == s2)
+end
+
+-- Canonical identity comparison across clients (handles realm-suffix / casing differences cleanly)
+function FG:SamePlayer(a, b)
+    if not a or not b then return false end
+    local na = self:NormalizeName(a)
+    local nb = self:NormalizeName(b)
+    if not na or not nb then return false end
+    if na == nb or na:lower() == nb:lower() then return true end
+    local sa = self:ShortName(na):lower()
+    local sb = self:ShortName(nb):lower()
+    return (sa ~= "" and sa ~= "?" and sa == sb)
 end
 
 ---------------------------------------------------------------------
@@ -714,14 +730,40 @@ function FG:FindGroupUnitByName(targetName)
     local normTarget = self:NormalizeName(targetName)
     if not normTarget then return nil, nil end
     local normLower = normTarget:lower()
+    local shortLower = self:ShortName(normTarget):lower()
     local members = self:GetGroupMembers()
-    -- Exact normalized fullName match (supports WoW Forever "First Last-Realm" names cleanly!)
+    -- Pass 1: Exact normalized fullName match (supports WoW Forever "First Last-Realm" names cleanly!)
     for i = 1, #members do
         if members[i].fullName == normTarget or members[i].fullName:lower() == normLower then
             return members[i].unit, members[i]
         end
     end
+    -- Pass 2: Fallback shortName match (handles realm-string discrepancies in CHAT_MSG_ADDON on Classic/Forever!)
+    if shortLower ~= "" and shortLower ~= "?" then
+        local matchUnit, matchMember, matchCount = nil, nil, 0
+        for i = 1, #members do
+            local ms = (members[i].shortName or self:ShortName(members[i].fullName)):lower()
+            if ms == shortLower then
+                matchUnit, matchMember = members[i].unit, members[i]
+                matchCount = matchCount + 1
+            end
+        end
+        if matchCount == 1 then
+            return matchUnit, matchMember
+        end
+    end
     return nil, nil
+end
+
+-- Resolves any inbound sender name to the exact canonical fullName from GetGroupMembers() when present
+function FG:ResolveGroupName(targetName)
+    if not targetName then return nil end
+    if self:IsMe(targetName) then return self:GetMyFullName() end
+    local _, member = self:FindGroupUnitByName(targetName)
+    if member and member.fullName then
+        return member.fullName
+    end
+    return self:NormalizeName(targetName)
 end
 
 function FG:IsPlayerInGroup(targetName)
@@ -1303,6 +1345,8 @@ SlashCmdList["GAMBLEMATE"] = function(input)
         if FG.Games then FG.Games:ClaimHost() end
     elseif cmd == "sync" or cmd == "ping" then
         if FG.Comm then FG.Comm:PingGroup(true) end
+    elseif cmd == "debugsync" then
+        if FG.Comm then FG.Comm:ToggleDebugSync() end
     elseif cmd == "pay" or cmd == "trade" then
         if FG.Trade then FG.Trade:TradeNextPending() end
     elseif cmd == "chat" or cmd == "post" then
