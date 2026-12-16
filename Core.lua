@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.5.0"
+FG.VERSION = "2.5.1"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers

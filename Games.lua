@@ -336,6 +336,33 @@ function Games:NormalizeSeatAndRailRoles(promoteToFillMin)
     end
 end
 
+-- In Simulator Mode, never let Sim Bots lock the human player out of an active seat / racing lane!
+function Games:CanTakeSimSeat()
+    if not FG.simMode or not self:IsAuthority() or not self.state then return false end
+    if not self:SupportsRailBetting(self.state.game) then return false end
+    for i = #(self.state.players or {}), 1, -1 do
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" and FG:IsSimBot(p.name) and p.name ~= self.state.host then
+            return true
+        end
+    end
+    return false
+end
+
+function Games:FreeSimBotSeatForHuman()
+    if not FG.simMode or not self:IsAuthority() or not self.state then return false end
+    for i = #(self.state.players or {}), 1, -1 do
+        local p = self.state.players[i]
+        if p.role ~= "RAIL" and FG:IsSimBot(p.name) and p.name ~= self.state.host then
+            p.role = "RAIL"
+            p.backTarget = ""
+            p.nextBackTarget = ""
+            return true
+        end
+    end
+    return false
+end
+
 -- Realistic favorite/underdog distribution for Sim Bot side bettors so Tote odds vary naturally across seats!
 function Games:PickWeightedSimRailTarget(seatList)
     if not seatList or #seatList == 0 then return "" end
@@ -1134,8 +1161,8 @@ function Games:Init()
         self:OnReceivePrivateHand(sender, payload)
     end)
 
-    FG.Comm:RegisterHandler("JOIN", function(sender)
-        if self:IsHost() then self:HandlePlayerJoin(sender) end
+    FG.Comm:RegisterHandler("JOIN", function(sender, payload)
+        if self:IsHost() then self:HandlePlayerJoin(sender, payload) end
     end)
 
     FG.Comm:RegisterHandler("LEAVE", function(sender)
@@ -2287,7 +2314,7 @@ function Games:CloseTable(forceNow)
     FG:FireCallback("STATE_UPDATED")
 end
 
-function Games:AddPlayerInternal(fullName)
+function Games:AddPlayerInternal(fullName, preferRail)
     local norm = FG:NormalizeName(fullName)
     if not norm then return nil end
     local existing = self:GetPlayerEntry(norm)
@@ -2323,11 +2350,16 @@ function Games:AddPlayerInternal(fullName)
         defMountName = self:GetRaceMount(defMountId).name
     end
 
-    -- Auto-assign SEAT up to game cap; overflow players seamlessly join as RAIL / Bet-Behind bettors (spread across active seats)!
+    -- Auto-assign SEAT up to game cap; in Sim Mode let the human player claim a bot's seat on Join!
     local maxS = self:GetMaxActiveSeats(self.state.game)
     local curSeats = self:GetSeatPlayers(false)
+    if not preferRail and FG.simMode and FG:IsMe(norm) and maxS > 0 and #curSeats >= maxS then
+        if self:FreeSimBotSeatForHuman() then
+            curSeats = self:GetSeatPlayers(false)
+        end
+    end
     local curRails = self:GetRailPlayers(false)
-    local role = (maxS > 0 and #curSeats >= maxS) and "RAIL" or "SEAT"
+    local role = (preferRail or (maxS > 0 and #curSeats >= maxS)) and "RAIL" or "SEAT"
     local targetSeat = (role == "RAIL" and #curSeats > 0) and curSeats[(#curRails % #curSeats) + 1] or nil
     local backTarget = targetSeat and targetSeat.name or ""
 
@@ -2774,10 +2806,20 @@ function Games:RequestJoin()
         FG:PrintError("Wait for the current round to finish before joining.")
         return
     end
+    local joinPayload = ""
+    if self.state.game == FG.GAMES.RACE then
+        local mid = math.max(1, math.min(#self.RACE_MOUNTS, tonumber(FG:GetSetting("raceMountId", 1)) or 1))
+        local savedName = FG:GetSetting("raceMountName", "")
+        if savedName and savedName ~= "" then
+            joinPayload = tostring(mid) .. "|" .. FG:EscapeField(self:SanitizeMountName(savedName, mid))
+        else
+            joinPayload = tostring(mid) .. "|"
+        end
+    end
     if self:IsAuthority() then
-        self:HandlePlayerJoin(FG:GetMyFullName())
+        self:HandlePlayerJoin(FG:GetMyFullName(), joinPayload)
     else
-        FG.Comm:Send("JOIN", "")
+        FG.Comm:Send("JOIN", joinPayload)
     end
 end
 
@@ -2813,7 +2855,7 @@ function Games:HandlePickSide(sender, side)
     end
     if not p then return end
     p.side = side
-    if p.nextVote == "SKIP" then p.nextVote = "" end
+    if p.nextVote == "SKIP" or p.nextVote == "CONT" then p.nextVote = "" end
     self:RefreshPlayerBanks()
     self:BalanceSimTugBots()
     self:RecalcPot()
@@ -2837,10 +2879,19 @@ function Games:RequestSetMount(mountId, mountName)
     FG:SaveSetting("raceMountId", mid)
     FG:SaveSetting("raceMountName", mname)
     local payload = tostring(mid) .. "|" .. FG:EscapeField(mname)
+    local me = self:GetMyPlayerEntry()
     if self:IsAuthority() then
-        self:HandleSetMount(FG:GetMyFullName(), payload)
+        if me then
+            self:HandleSetMount(FG:GetMyFullName(), payload)
+        else
+            -- Refresh local lobby preview immediately even before clicking Join Table!
+            FG:FireCallback("STATE_UPDATED")
+        end
     else
-        FG.Comm:Send("RACE_CFG", payload)
+        if me then
+            FG.Comm:Send("RACE_CFG", payload)
+        end
+        FG:FireCallback("STATE_UPDATED")
     end
 end
 
@@ -2856,6 +2907,9 @@ function Games:HandleSetMount(sender, payload)
     p.mountName = mname
     self:BroadcastState()
     FG:FireCallback("STATE_UPDATED")
+    if self.state.phase == FG.PHASE.LOBBY then
+        self:CheckAutoStartFromLobbyVotes()
+    end
 end
 
 -- True when a Rail Bettor can switch their LIVE bet immediately (Lobby, or Hold'em Pre-Flop before the Flop is dealt!)
@@ -2906,7 +2960,7 @@ function Games:HandleRailMessage(sender, payload)
     if not p then
         if cmd == "TARGET" and (self.state.phase == FG.PHASE.LOBBY or self.state.phase == FG.PHASE.PAYOUT) then
             if norm == self.state.host and not self:IsHostSeatedGame(self.state.game) then return end
-            p = self:AddPlayerInternal(norm)
+            p = self:AddPlayerInternal(norm, true)
             if p then
                 p.role = "RAIL"
                 p.nextVote = ""
@@ -2935,16 +2989,20 @@ function Games:HandleRailMessage(sender, payload)
         if #seats <= 1 then return end -- Keep at least 1 active seat!
         p.role = "RAIL"
         p.nextBackTarget = ""
+        if self.state.phase == FG.PHASE.LOBBY and p.nextVote == "CONT" then p.nextVote = "" end
         self:NormalizeSeatAndRailRoles(false)
     elseif cmd == "TO_SEAT" then
         if self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT then return end
         local maxS = self:GetMaxActiveSeats(self.state.game)
         local seats = self:GetSeatPlayers(false)
+        if #seats >= maxS and FG.simMode and FG:IsMe(p.name) and self:FreeSimBotSeatForHuman() then
+            seats = self:GetSeatPlayers(false)
+        end
         if #seats < maxS then
             p.role = "SEAT"
             p.backTarget = ""
             p.nextBackTarget = ""
-            if p.nextVote == "SKIP" then p.nextVote = "" end
+            if p.nextVote == "SKIP" or (self.state.phase == FG.PHASE.LOBBY and p.nextVote == "CONT") then p.nextVote = "" end
             self:NormalizeSeatAndRailRoles(false)
         else
             FG:Print(FG.COLORS.ORANGE .. "All " .. maxS .. " active seats are full — " .. FG:ShortName(p.name) .. " stays on Rail Betting.|r")
@@ -2962,11 +3020,12 @@ function Games:HandleRailMessage(sender, payload)
                 p.nextBackTarget = ""
                 p.resultText = "Rail: " .. FG:ShortName(tgt.name)
             else
+                local changed = (p.role ~= "RAIL" or p.backTarget ~= tgt.name)
                 p.role = "RAIL"
                 p.backTarget = tgt.name
                 p.nextBackTarget = ""
-                -- Clicking a horse/seat while sitting out brings you right back into betting!
-                if p.nextVote == "SKIP" then p.nextVote = "" end
+                -- Clicking a horse/seat while sitting out brings you right back into betting; switching while locked unlocks for confirmation!
+                if p.nextVote == "SKIP" or (changed and p.nextVote == "CONT") then p.nextVote = "" end
             end
         elseif self.state.phase == FG.PHASE.PLAYING and p.role == "RAIL" then
             -- Mid-round after lock-in: queue the pick cleanly for the next round!
@@ -3112,7 +3171,7 @@ function Games:SettleHoldemPools(mainWinners, winSet, mainPot, wonByFold, evals)
     return winNames, winLabel, seatPool - seatRake, seatRake + sideRake, railNote
 end
 
-function Games:HandlePlayerJoin(sender)
+function Games:HandlePlayerJoin(sender, payload)
     if not self:IsAuthority() or (self.state.phase ~= FG.PHASE.LOBBY and self.state.phase ~= FG.PHASE.PAYOUT) then return end
     local norm = FG:NormalizeName(sender)
     if norm == self.state.host and not self:IsHostSeatedGame(self.state.game) then
@@ -3123,6 +3182,19 @@ function Games:HandlePlayerJoin(sender)
         local p = self:AddPlayerInternal(norm)
         if p then
             p.nextVote = ""
+            if self.state.game == FG.GAMES.RACE and payload and payload ~= "" then
+                local parts = FG:Split(tostring(payload), "|")
+                local mid = tonumber(parts[1])
+                if mid and mid >= 1 and mid <= #self.RACE_MOUNTS then
+                    p.mountId = mid
+                    local rawName = FG:UnescapeField(parts[2] or "")
+                    if rawName ~= "" then
+                        p.mountName = self:SanitizeMountName(rawName, mid)
+                    else
+                        p.mountName = self:GetRaceMount(mid).name
+                    end
+                end
+            end
             if self.state.phase == FG.PHASE.PAYOUT then
                 p.status = "NEXT"
                 p.resultText = "Joined"
@@ -3308,6 +3380,8 @@ function Games:LaunchPlayingRound(isContinue)
     self.state.tug = nil
     self.state.deathrollLast = nil
     self:StopTugTimers()
+    self:CancelPausableTimer("sim_turn")
+    self._simPending = false
     self._deck = {}
     self._pokerDiscards = {}
     self._myPrivatePokerHand = nil
@@ -3587,11 +3661,12 @@ function Games:PerformMyRoll()
         return
     end
 
-    -- The host-generated fallback is explicitly labeled on the table.
-    if RandomRoll then
-        RandomRoll(1, maxR)
-    else
+    -- In Solo Simulator Mode, roll directly through the sandboxed engine (zero live /roll chat spam or bot name collisions).
+    -- In live Party/Raid play, use Blizzard's authentic server-backed RandomRoll; fallback host rolls are labeled on the table.
+    if FG.simMode or not RandomRoll then
         self:SendAction("ROLL")
+    else
+        RandomRoll(1, maxR)
     end
 end
 
@@ -3632,16 +3707,27 @@ function Games:OnSystemChatRoll(msg)
 
     if rollVal < minVal or rollVal > maxVal then return end
     -- Resolve against everyone, including spectators and players who already rolled.
+    -- Pass 1: exact canonical identity match (never let a FirstName fallback shadow an exact match!).
+    -- Pass 2: unambiguous FirstName fallback ONLY when Pass 1 finds zero matches (WoW Forever surnames).
     local names = {}
     for _, member in ipairs(FG:GetGroupMembers()) do names[member.fullName:lower()] = member.fullName end
     for _, p in ipairs(self.state.players) do names[p.name:lower()] = p.name end
     local match
-    local short = FG:ShortName(roller)
     for _, name in pairs(names) do
-        if FG:SamePlayer(roller, name) or
-            (short == roller and FG:FirstName(name):lower() == roller:lower()) then
+        if FG:SamePlayer(roller, name) then
             if match then return end
             match = name
+        end
+    end
+    if not match then
+        local short = FG:ShortName(roller)
+        if short == roller then
+            for _, name in pairs(names) do
+                if FG:FirstName(name):lower() == roller:lower() then
+                    if match then return end
+                    match = name
+                end
+            end
         end
     end
     if not match then return end
@@ -3700,7 +3786,14 @@ function Games:ApplyDiceRoll(p, idx, rollVal)
             FG:FireCallback("STATE_UPDATED")
         end)
     elseif FG.simMode then
-        self:ScheduleSimBotTurn()
+        if FG:IsMe(p.name) then
+            -- Give the player's own 3D dice throw animation a full beat to land before the next bot rolls!
+            self:CancelPausableTimer("sim_turn")
+            self._simPending = false
+            self:ScheduleSimBotTurn(0.95)
+        else
+            self:ScheduleSimBotTurn()
+        end
     end
 
     self:BroadcastState()
@@ -5132,7 +5225,7 @@ function Games:HandlePlayerAction(sender, rawAction, forced)
 end
 
 -- Automated AI turns for simulated bots when running Solo Simulator Mode (/gmate sim)
-function Games:ScheduleSimBotTurn()
+function Games:ScheduleSimBotTurn(minDelay)
     if not FG.simMode or not self:IsAuthority() or self.state.phase ~= FG.PHASE.PLAYING then return end
     if self._simPending then return end
 
@@ -5150,28 +5243,31 @@ function Games:ScheduleSimBotTurn()
     if not cur or not FG:IsSimBot(cur.name) then return end
 
     local sid = self.state.sessionId
-    local targetName = cur.name
     self._simPending = true
-    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 0.85 or 0.50
-    if self.state.game == FG.GAMES.DICE and unrolledBots > 4 then
-        delay = 0.12 -- Fast simultaneous raid-roll cadence so 10/20/40-man High Roll pops rapidly!
+    local delay = (self.state.game == FG.GAMES.BLACKJACK) and 0.85 or 0.55
+    if self.state.game == FG.GAMES.DICE then
+        -- Let 4-man throws finish their full 0.77s 3D animation cleanly; keep 10/20/40-man raids brisk one-by-one!
+        if unrolledBots <= 4 then
+            delay = 0.92
+        elseif unrolledBots <= 12 then
+            delay = 0.28
+        else
+            delay = 0.16
+        end
     end
+    if minDelay and minDelay > delay then delay = minDelay end
     self:SchedulePausableAfter("sim_turn", delay, function()
         self._simPending = false
         if not FG.simMode or not self:IsAuthority() or not self.state or self.state.sessionId ~= sid or self.state.phase ~= FG.PHASE.PLAYING then
             return
         end
         if self.state.game == FG.GAMES.DICE then
-            -- In big 20/40-man raids, roll a quick burst of 2-3 bots per tick so it feels like a live raid rolling at once!
-            local burst = (unrolledBots >= 15) and 3 or ((unrolledBots >= 7) and 2 or 1)
-            local rolled = 0
             for i = 1, #self.state.players do
                 if self.state.phase ~= FG.PHASE.PLAYING then break end
                 local cand = self.state.players[i]
                 if FG:IsSimBot(cand.name) and cand.roll == nil then
                     self:HandlePlayerAction(cand.name, "ROLL")
-                    rolled = rolled + 1
-                    if rolled >= burst then break end
+                    break
                 end
             end
             return
@@ -5227,6 +5323,8 @@ end
 ---------------------------------------------------------------------
 function Games:FinalizeRound(headline)
     if self:IsCombatPaused() or self.state.phase ~= FG.PHASE.PLAYING then return end
+    self:CancelPausableTimer("sim_turn")
+    self._simPending = false
     self.state.phase = FG.PHASE.PAYOUT
     self.state.finishBanner = headline or "Round Complete!"
 

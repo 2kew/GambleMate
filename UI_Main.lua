@@ -1898,10 +1898,11 @@ function UI:RefreshBetBoard(st)
     local showRoleBtn = (me ~= nil and st.phase == FG.PHASE.LOBBY)
     if showRoleBtn then
         if isMeRail then
-            bd.roleBtn:SetVariant(#seats < maxS and "primary" or "secondary")
-            bd.roleBtn:SetLabel(#seats < maxS and "Take Seat" or (maxS .. "/" .. maxS .. " Full"))
-            bd.roleBtn:SetEnabledState(#seats < maxS)
-            bd.roleBtn:SetTooltip("Take Active Seat", #seats < maxS and "Move into an open active seat." or ("All " .. maxS .. " active seats are full. Click any card below to place your side bet!"))
+            local canTakeSeat = (#seats < maxS) or G:CanTakeSimSeat()
+            bd.roleBtn:SetVariant(canTakeSeat and "primary" or "secondary")
+            bd.roleBtn:SetLabel(canTakeSeat and "Take Seat" or (maxS .. "/" .. maxS .. " Full"))
+            bd.roleBtn:SetEnabledState(canTakeSeat)
+            bd.roleBtn:SetTooltip("Take Active Seat", canTakeSeat and "Move into an active seat." or ("All " .. maxS .. " active seats are full. Click any card below to place your side bet!"))
         else
             bd.roleBtn:SetVariant("secondary")
             bd.roleBtn:SetLabel("Side Bet")
@@ -2991,7 +2992,13 @@ function UI:BuildStageLobby(parent)
         end)
         tile:SetScript("OnClick", function()
             FG:PlaySound("CLICK")
-            CommitMountConfig(mt.id, nameInp:GetText())
+            local meP = FG.Games:GetMyPlayerEntry()
+            local prevId = (meP and meP.mountId) or tonumber(FG:GetSetting("raceMountId", 1)) or 1
+            local prevMt = FG.Games:GetRaceMount(prevId)
+            local curTxt = (nameInp and nameInp:GetText()) or ""
+            local nextTxt = (curTxt == "" or (prevMt and curTxt == prevMt.name)) and mt.name or curTxt
+            if nameInp and nextTxt ~= curTxt then nameInp:SetText(nextTxt) end
+            CommitMountConfig(mt.id, nextTxt)
         end)
         T:AttachTooltip(tile, mt.name, "Click to ride " .. mt.name .. " in the Mount Derby! All mounts have equal winning odds.", "ANCHOR_TOP")
         self.raceMountTiles[idx] = tile
@@ -5040,28 +5047,25 @@ function UI:RefreshActionBar(st)
                 end,
             })
 
-            if me and not G:IsConfirmed(me) then
-                table.insert(btns, {
-                    label = "Lock Bet " .. FG:FormatMoneyPlain(entryNeed), variant = "gold",
-                    ttTitle = "Confirm your stake", ttBody = "Join this round as a player. Other players must lock their own bets.",
-                    onClick = function() G:SendNextRoundVote("CONT") end,
-                })
-            elseif nextDep then
-                local needAmt = nextNeed or nextDep.need or betNeed
-                table.insert(btns, {
-                    label = "Collect: " .. FG:FirstName(nextDep.name), variant = "gold",
-                    ttTitle = "Collect Buy-In",
-                    ttBody = "Open trade to deposit " .. FG:FormatMoneyPlain(needAmt) .. " from " .. FG:ShortName(nextDep.name) .. " into Table Bank.",
-                    onClick = function()
-                        FG:PlaySound("CLICK")
-                        FG.Trade:OpenTradeWithPlayer(nextDep.name, "DEPOSIT", needAmt)
-                    end,
-                })
-            else
-                table.insert(btns, {
-                    label = "All funded", variant = "secondary", enabled = false,
-                    ttTitle = "All Funded", ttBody = "Every seated player has enough chips in the Table Bank.",
-                })
+            local hostNeedsLock = (me ~= nil and not G:IsConfirmed(me) and me.nextVote ~= "SKIP")
+            if not hostNeedsLock then
+                if nextDep then
+                    local needAmt = nextNeed or nextDep.need or betNeed
+                    table.insert(btns, {
+                        label = "Collect: " .. FG:FirstName(nextDep.name), variant = "gold",
+                        ttTitle = "Collect Buy-In",
+                        ttBody = "Open trade to deposit " .. FG:FormatMoneyPlain(needAmt) .. " from " .. FG:ShortName(nextDep.name) .. " into Table Bank.",
+                        onClick = function()
+                            FG:PlaySound("CLICK")
+                            FG.Trade:OpenTradeWithPlayer(nextDep.name, "DEPOSIT", needAmt)
+                        end,
+                    })
+                else
+                    table.insert(btns, {
+                        label = "All funded", variant = "secondary", enabled = false,
+                        ttTitle = "All Funded", ttBody = "Every seated player has enough chips in the Table Bank.",
+                    })
+                end
             end
 
             local hasWaiting = (chk.deciding > 0 or chk.unfunded > 0)
@@ -5080,14 +5084,21 @@ function UI:RefreshActionBar(st)
                 end
             end
             table.insert(btns, {
-                label = startLbl, variant = "primary", enabled = canStart,
+                label = startLbl, variant = hostNeedsLock and "secondary" or "primary", enabled = canStart,
                 ttTitle = canStart and (hasWaiting and "Force Start Round" or "Start Round") or "Cannot Start Yet",
-                ttBody = canStart and (hasWaiting and "Start with locked bets only. Undecided players will spectate." or "Deal the round immediately.") or (startReason or "Waiting for players."),
+                ttBody = canStart and (hostNeedsLock and "Start without locking your own bet (you will spectate this round)." or (hasWaiting and "Start with locked bets only. Undecided players will spectate." or "Deal the round immediately.")) or (startReason or "Waiting for players."),
                 onClick = function()
                     FG:PlaySound("START")
                     G:StartGame()
                 end,
             })
+            if hostNeedsLock then
+                table.insert(btns, {
+                    label = "Lock Bet " .. FG:FormatMoneyPlain(entryNeed), variant = "primary",
+                    ttTitle = "Confirm your stake", ttBody = "Join this round as a player. Other players must lock their own bets.",
+                    onClick = function() FG:PlaySound("START"); G:SendNextRoundVote("CONT") end,
+                })
+            end
         else
             local betChg = G._betChangedNotice
             if not me then
@@ -7541,6 +7552,10 @@ function UI:RefreshStage(st)
             if not isTug then self._tugMeterDismissed = false end
         end
     end
+    if not isDice and self.diceAnimTicker then
+        if self.diceAnimTicker.Cancel then self.diceAnimTicker:Cancel() end
+        self.diceAnimTicker = nil
+    end
     if not isBattle and (self.battleAnimTicker or self._battleFxTicker or self._battlePendingStart) then
         self._battlePendingStart = false
         self._battleRunId = (self._battleRunId or 0) + 1
@@ -7682,10 +7697,11 @@ function UI:RefreshStageLobby(st)
             if me then
                 self.raceRoleToggleBtn:Show()
                 if isMeRail then
-                    self.raceRoleToggleBtn:SetVariant(#seats < maxS and "primary" or "secondary")
-                    self.raceRoleToggleBtn:SetLabel(#seats < maxS and "Take Seat" or "6/6 Full")
-                    self.raceRoleToggleBtn:SetEnabledState(#seats < maxS)
-                    self.raceRoleToggleBtn:SetTooltip("Enter Race Lane", #seats < maxS and "Claim an open racing lane to ride your own mount." or "All 6 racing lanes are full. Bet on your favorite mount from the trackside!")
+                    local canTakeSeat = (#seats < maxS) or G:CanTakeSimSeat()
+                    self.raceRoleToggleBtn:SetVariant(canTakeSeat and "primary" or "secondary")
+                    self.raceRoleToggleBtn:SetLabel(canTakeSeat and "Take Seat" or "6/6 Full")
+                    self.raceRoleToggleBtn:SetEnabledState(canTakeSeat)
+                    self.raceRoleToggleBtn:SetTooltip("Enter Race Lane", canTakeSeat and "Claim a racing lane to ride and customize your own mount." or "All 6 racing lanes are full. Bet on your favorite mount from the trackside!")
                 else
                     self.raceRoleToggleBtn:SetVariant("secondary")
                     self.raceRoleToggleBtn:SetLabel("Bet on Rail")
