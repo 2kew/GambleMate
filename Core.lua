@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.5.1"
+FG.VERSION = "2.5.2"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -1219,10 +1219,13 @@ function FG:EvaluateCombatState(immediate)
     if nowInCombat then
         self._combatClearSeq = (self._combatClearSeq or 0) + 1
         local was = self._inCombatState
+        local prevWho = self._combatantName
         self._inCombatState = true
         self._combatantName = who
         if not was then
             self:EnsureCombatWatcher()
+        end
+        if not was or prevWho ~= who then
             self:FireCallback("COMBAT_STATE_CHANGED", true, who)
         end
     else

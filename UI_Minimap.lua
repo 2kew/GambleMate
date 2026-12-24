@@ -193,8 +193,13 @@ function MinimapUI:Init()
         if GameTooltip then GameTooltip:Hide() end
     end)
 
-    local savedAngle = (FG.db and FG.db.settings and FG.db.settings.minimapAngle) or 215
-    UpdatePosition(savedAngle)
+    local function RestorePosition()
+        UpdatePosition(FG.db and FG.db.settings and FG.db.settings.minimapAngle or 215)
+    end
+    if Minimap.HookScript then Minimap:HookScript("OnSizeChanged", RestorePosition) end
+    btn:RegisterEvent("PLAYER_LOGIN")
+    btn:SetScript("OnEvent", RestorePosition)
+    RestorePosition()
     self.button = btn
 
     FG:RegisterCallback("STATE_UPDATED", function() self:RefreshPip() end)

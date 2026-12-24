@@ -139,21 +139,26 @@ T.WIN   = { main = { 704, 640 }, ledger = { 640, 560 } }
 
 -- Reserve space for open side panels in UIParent units. On narrow screens
 -- the optional meter yields to the roster before shrinking the table.
-function T:FitTableDocks(frame, drawerOpen, wantsMeter)
+function T:FitTableDocks(frame, drawerOpen, wantsMeter, hasBottomDock)
     local width, height = UIParent:GetWidth() - 16, UIParent:GetHeight() - 16
     if width <= 0 or height <= 0 then return false end
     local right = drawerOpen and 360 or 0
     local meter = wantsMeter and width >= self.WIN.main[1] + right + 276
     local left = meter and 276 or 0
-    local scale = math.min(1, width / (self.WIN.main[1] + left + right), height / self.WIN.main[2])
+    local bottom = hasBottomDock and 40 or 0
+    local scale = math.min(1, width / (self.WIN.main[1] + left + right), height / (self.WIN.main[2] + bottom))
     if frame:GetScale() ~= scale then frame:SetScale(scale) end
     local x, y = frame:GetCenter()
-    if x then
-        local half = self.WIN.main[1] / 2
-        local bounded = math.max(half + left + 8 / scale, math.min(x, (width + 8) / scale - half - right))
-        if math.abs(bounded - x) > 0.5 then
+    if x and y then
+        local halfW, halfH = self.WIN.main[1] / 2, self.WIN.main[2] / 2
+        local boundedX = math.max(halfW + left + 8 / scale, math.min(x, (width + 8) / scale - halfW - right))
+        local boundedY = y
+        if hasBottomDock then
+            boundedY = math.max(halfH + bottom + 8 / scale, math.min(y, (height + 8) / scale - halfH))
+        end
+        if math.abs(boundedX - x) > 0.5 or math.abs(boundedY - y) > 0.5 then
             frame:ClearAllPoints()
-            frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", bounded, y)
+            frame:SetPoint("CENTER", UIParent, "BOTTOMLEFT", boundedX, boundedY)
         end
     end
     return meter
@@ -1161,6 +1166,7 @@ function T:Input(parent, w, h, opts)
     eb:SetScript("OnEscapePressed", function(selfEb)
         selfEb:SetText(wrap._lastValid or "")
         selfEb:ClearFocus()
+        if opts.onEscape then opts.onEscape() end
     end)
     eb:SetScript("OnTextChanged", function(selfEb, userInput)
         if wrap._error then wrap._error = nil end
@@ -1809,7 +1815,7 @@ function T:Table(parent, w, columns, rowH, visibleRows, onWheel, opts)
 end
 
 ---------------------------------------------------------------------
--- Component: T:Popover (Settings Gear Menu in UISpecialFrames)
+-- Component: T:Popover (Settings Gear Menu)
 ---------------------------------------------------------------------
 function T:Popover(name, anchorBtn, w, titleText, toggles)
     local pop = CreateFrame("Frame", name, UIParent)
@@ -1845,10 +1851,6 @@ function T:Popover(name, anchorBtn, w, titleText, toggles)
         pop._toggles[i] = tg
     end
     pop:SetHeight(-y + 8)
-
-    if UISpecialFrames and name then
-        table.insert(UISpecialFrames, name)
-    end
 
     function pop:Refresh()
         for i = 1, #self._toggles do

@@ -7,13 +7,35 @@ local Trade = {}
 FG.Trade = Trade
 
 Trade.active = nil
-Trade.lastSnapshot = nil
+Trade.closedSnapshot = nil
 Trade.banner = nil
 Trade._intent = nil -- { role, partner, amount, ts }
 Trade._tradeSeq = 0
+Trade._overlapQueue = {}
+Trade._ambiguousReservations = {}
+Trade._recentAcceptedCloseUntil = 0
+Trade._unresolvedAmbiguous = nil
 
 local INTENT_TTL = 60
 local SNAPSHOT_TTL = 10
+
+local function IsCashout(role)
+    return role == "CASHOUT" or role == "HOST_CASHOUT"
+end
+
+-- The final (1,1) update can be skipped when the partner accepts last.
+local function HasAcceptance(s)
+    return s and (s.bothAccepted or s.localAccepted) or false
+end
+
+local function SyncLobbyReservationState()
+    local G = FG.Games
+    if G and G:IsAuthority() and G:HasActiveSession() and G.state.phase == FG.PHASE.LOBBY then
+        G:RefreshPlayerBanks()
+        G:BroadcastState()
+        FG:FireCallback("STATE_UPDATED")
+    end
+end
 
 local function GetTradePartnerFullName()
     local name, realm = UnitName("NPC")
@@ -115,20 +137,33 @@ function Trade:Init()
         if event == "TRADE_SHOW" then
             self:OnTradeShow()
         elseif event == "TRADE_MONEY_CHANGED" or event == "TRADE_PLAYER_ITEM_CHANGED" or event == "TRADE_TARGET_ITEM_CHANGED" then
-            self:SnapshotTradeMoney()
+            self:SnapshotTradeMoney(event)
         elseif event == "TRADE_ACCEPT_UPDATE" then
-            self:SnapshotTradeMoney()
-        elseif event == "TRADE_CLOSED" then
-            if self.active then
-                self.active.closedAt = GetTime and GetTime() or 0
-                self.lastSnapshot = self.active
+            local s = self.active
+            if not s or s.cancelled or s.ambiguous then return end
+            local mine = arg1 == 1 or arg1 == true
+            if mine and (arg2 == 1 or arg2 == true) then
+                self:SnapshotTradeMoney(event)
+                s.bothAccepted, s.localAccepted = true, true
+                if s._cancelCandidate then
+                    local prior = s._cancelCandidate
+                    prior.cancelled = true
+                    s._cancelCandidate = nil
+                    if IsCashout(prior.role) then SyncLobbyReservationState() end
+                end
+            else
+                local revoked = s.bothAccepted or (s.localAccepted and not mine)
+                s.bothAccepted, s.localAccepted = false, mine
+                self:SnapshotTradeMoney(revoked and "TRADE_ACCEPT_REVOKED" or event)
             end
-            self.active = nil
-            self:HideBanner()
+        elseif event == "TRADE_CLOSED" then
+            self:OnTradeClosed()
         elseif event == "UI_INFO_MESSAGE" then
             local msg = arg2 or arg1
-            if msg == ERR_TRADE_COMPLETE or msg == "Trade complete." then
+            if msg == "Trade complete." or (msg and msg == ERR_TRADE_COMPLETE) then
                 self:OnTradeComplete()
+            elseif msg == "Trade cancelled." or (msg and msg == ERR_TRADE_CANCELLED) then
+                self:OnTradeCancelled()
             end
         end
     end)
@@ -142,6 +177,8 @@ end
 local ROLE_META = {
     DEPOSIT       = { tag = "TABLE BANK DEPOSIT", colorKey = "emerald" },
     CASHOUT       = { tag = "CASH OUT",           colorKey = "gold"    },
+    HOST_CASHOUT  = { tag = "HOST BOOK CASH OUT", colorKey = "gold"    },
+    HOST_COLLECT  = { tag = "HOST BOOK COLLECT",  colorKey = "emerald" },
     WITHDRAW      = { tag = "RECEIVING CASH OUT", colorKey = "gold" },
     LEDGER_SETTLE = { tag = "SETTLE TAB",         colorKey = "azure"   },
     BANK_TRADE    = { tag = "TABLE BANK",         colorKey = "gold"    },
@@ -207,11 +244,7 @@ function Trade:CreateTradeBanner()
             self:ConfirmBankTrade()
             return
         end
-        if self.active and (self.active.autoFillCopper or 0) > 0 then
-            local ok = TrySetTradeCopper(self.active.autoFillCopper)
-            self:SnapshotTradeMoney()
-            self:ShowBannerCtx(self.active, ok and "FILLED" or "MANUAL")
-        end
+        if self.active then self:FillTradeCopper(self.active) end
     end)
     banner.fillBtn = fillBtn
 
@@ -292,6 +325,81 @@ function Trade:HideBanner()
     if self.banner then self.banner:Hide() end
 end
 
+local function SnapshotExpired(s)
+    return s.closedAt and (GetTime and GetTime() or 0) - s.closedAt > SNAPSHOT_TTL
+end
+
+local function IsCashoutSnapshot(s)
+    return s and IsCashout(s.role)
+end
+
+local function MarkSnapshotClosed(s, now)
+    if s.closedAt then return end
+    s.closedAt = now
+    if IsCashoutSnapshot(s) and s.confirmed and HasAcceptance(s) then
+        -- Update advertised funding even if no further trade event arrives.
+        FG:After(SNAPSHOT_TTL + 0.05, function()
+            if not s.settled and not s.cancelled and s.confirmed and SnapshotExpired(s) then
+                SyncLobbyReservationState()
+            end
+        end)
+    end
+end
+
+function Trade:GetReservedCashoutCopper(name, excludeSnap)
+    if FG.simMode then return 0 end
+    local function Reserved(s, requireAccepted)
+        if s and s ~= excludeSnap and not s.cancelled and (not requireAccepted or HasAcceptance(s)) and not SnapshotExpired(s)
+            and s.confirmed and not s.settled and not s.wrongPartner and IsCashout(s.role) and FG:SamePlayer(s.partner, name) then
+            return s.expectedAmount or 0
+        end
+        return 0
+    end
+    local total = Reserved(self.active, false) + Reserved(self.closedSnapshot, true)
+    if self.active then total = total + Reserved(self.active._cancelCandidate, true) end
+    if self.closedSnapshot then total = total + Reserved(self.closedSnapshot._cancelCandidate, true) end
+    for _, s in ipairs(self._overlapQueue) do total = total + Reserved(s, true) end
+    for _, s in ipairs(self._ambiguousReservations) do
+        if s ~= self.active and s ~= self.closedSnapshot then total = total + Reserved(s, true) end
+    end
+    return total
+end
+
+function Trade:AbortTradeFill(s)
+    local reserved = s.confirmed and IsCashoutSnapshot(s)
+    s.confirmed, s.autoFillCopper, s.expectedAmount = false, 0, 0
+    self:HideBanner()
+    if reserved then SyncLobbyReservationState() end
+end
+
+function Trade:FillTradeCopper(s)
+    if not s or s ~= self.active or s.cancelled or s.ambiguous or s.bothAccepted then return end
+    local current = GetTradePartnerFullName()
+    if not current or not FG:SamePlayer(current, s.partner) then s.wrongPartner = true end
+    if s.wrongPartner then
+        self:AbortTradeFill(s)
+        return
+    end
+    local fillAmt = s.autoFillCopper or 0
+    if not s.confirmed or HasAnyTradedItems() or fillAmt <= 0 then return end
+    if IsCashout(s.role) then
+        local avail = (FG.Ledger and FG.Ledger:GetBankBalance(s.partner) or 0) - self:GetReservedCashoutCopper(s.partner, s)
+        if avail < fillAmt then
+            self:AbortTradeFill(s)
+            FG:PrintError("Cash-out autofill cancelled: available Table Bank balance changed.")
+            return
+        end
+    end
+    local ok = TrySetTradeCopper(fillAmt)
+    self:SnapshotTradeMoney()
+    if self.active == s and s.confirmed then self:ShowBannerCtx(s, ok and "FILLED" or "MANUAL") end
+end
+
+local function CancelAutoStartForCashout()
+    local G = FG.Games
+    if G and G:IsAuthority() then G:CancelAutoStart() end
+end
+
 ---------------------------------------------------------------------
 -- Resolve Trade Context (Explicit Intent First, Then Safe Session Fallback)
 ---------------------------------------------------------------------
@@ -304,15 +412,22 @@ function Trade:ResolveTradeContext(partner)
     -- 1. Explicit button-initiated intent takes top priority!
     if intent then
         local tableId = G and G:HasActiveSession() and st.tableId or 0
-        if intent.tableId ~= tableId then return nil end
+        if intent.tableId ~= tableId and intent.role ~= "HOST_CASHOUT" and intent.role ~= "HOST_COLLECT" then return nil end
         if intent.role == "WITHDRAW" then
             return { role = "WITHDRAW", amount = intent.amount, autoFillCopper = 0,
                 label = "Receive " .. FG:FormatMoney(intent.amount) .. " from " .. FG:ShortName(partner) }
-        elseif intent.role == "CASHOUT" then
+        elseif IsCashout(intent.role) then
             local bal = FG.Ledger:GetBankBalance(partner)
-            if bal <= 0 or (intent.amount > 0 and bal ~= intent.amount) then return nil end
-            return { role = "CASHOUT", amount = bal, autoFillCopper = bal,
-                label = "Pay " .. FG:FormatMoney(bal) .. " to " .. FG:ShortName(partner) }
+            local avail = bal - self:GetReservedCashoutCopper(partner)
+            if bal <= 0 or avail <= 0 or ((intent.role == "HOST_CASHOUT" or intent.amount > 0)
+                and (bal ~= intent.amount or avail < intent.amount)) then return nil end
+            return { role = intent.role, amount = avail, autoFillCopper = avail,
+                label = "Pay " .. FG:FormatMoney(avail) .. " to " .. FG:ShortName(partner) }
+        elseif intent.role == "HOST_COLLECT" then
+            local owed = -FG.Ledger:GetBankBalance(partner)
+            if owed <= 0 or owed ~= intent.amount then return nil end
+            return { role = intent.role, amount = owed, autoFillCopper = 0,
+                label = "Collect " .. FG:FormatMoney(owed) .. " from " .. FG:ShortName(partner) }
         elseif intent.role == "DEPOSIT" then
             local amt = (intent.amount and intent.amount > 0) and intent.amount or (st and st.betCopper) or 0
             local isHost = G and G:IsHost()
@@ -345,50 +460,204 @@ end
 
 function Trade:ConfirmBankTrade()
     local s = self.active
-    if not s or s.role ~= "BANK_TRADE" or not FG.Games:IsHost() then return end
+    if not s or s.cancelled or s.ambiguous or s.role ~= "BANK_TRADE" or not FG.Games:IsHost() then return end
     self:SnapshotTradeMoney()
     if s.wrongPartner or s.hasItems or s.myCopper == s.theirCopper or math.min(s.myCopper, s.theirCopper) > 0 then
         FG:PrintError("Confirm a one-way gold offer without items.")
         return
     end
     s.expectedAmount = math.abs(s.myCopper - s.theirCopper)
-    if s.myCopper > FG.Ledger:GetBankBalance(s.partner) and s.myCopper > 0 then
+    if s.myCopper > 0 and s.myCopper > (FG.Ledger:GetBankBalance(s.partner) - self:GetReservedCashoutCopper(s.partner, s)) then
         FG:PrintError("Outgoing gold exceeds the player’s Table Bank balance.")
         return
     end
     s.role = s.myCopper > 0 and "CASHOUT" or "DEPOSIT"
     s.baseLabel = (s.myCopper > 0 and "Pay " or "Receive ") .. FG:FormatMoney(s.expectedAmount)
     s.confirmed = true
+    if IsCashout(s.role) then
+        CancelAutoStartForCashout()
+        SyncLobbyReservationState()
+    end
     self:ShowBannerCtx(s, "INFO")
 end
 
 ---------------------------------------------------------------------
 -- Trade Event Handlers
 ---------------------------------------------------------------------
-function Trade:SnapshotTradeMoney()
+function Trade:SnapshotTradeMoney(event)
+    local s = self.active
+    if not s or s.cancelled or s.ambiguous then return end
     local current = GetTradePartnerFullName()
-    if self.active and current and current ~= self.active.partner then
-        self.active.confirmed = false
-        self.active.wrongPartner = true
+    if current and not FG:SamePlayer(current, s.partner) then
+        s.wrongPartner = true
+        self:AbortTradeFill(s)
     end
-    if not self.active then return end
-    self.active.myCopper = (GetPlayerTradeMoney and GetPlayerTradeMoney()) or 0
-    self.active.theirCopper = (GetTargetTradeMoney and GetTargetTradeMoney()) or 0
-    self.active.hasItems = HasAnyTradedItems()
+    if s.bothAccepted then return end
+    local mine = (GetPlayerTradeMoney and GetPlayerTradeMoney()) or 0
+    local theirs = (GetTargetTradeMoney and GetTargetTradeMoney()) or 0
+    local hasItems = HasAnyTradedItems()
+    -- Teardown can report empty money and item slots during acceptance.
+    if event == "TRADE_ACCEPT_UPDATE" or s.localAccepted then
+        if mine == 0 and theirs == 0 and not hasItems then return end
+        s.myCopper = math.max(s.myCopper, mine)
+        s.theirCopper = math.max(s.theirCopper, theirs)
+        s.hasItems = s.hasItems or hasItems
+    else
+        s.myCopper, s.theirCopper, s.hasItems = mine, theirs, hasItems
+    end
+end
+
+local function PruneOverlapQueue(queue)
+    for i = #queue, 1, -1 do
+        if SnapshotExpired(queue[i]) then table.remove(queue, i) end
+    end
+end
+
+local function WarnOverlappingTransfer(s)
+    if s and s.confirmed and s.partner and (IsCashout(s.role)
+        or s.role == "HOST_COLLECT" or s.role == "DEPOSIT" or s.role == "LEDGER_SETTLE") then
+        local copper = math.abs((s.myCopper or 0) - (s.theirCopper or 0))
+        FG:PrintError(string.format("Verify transfer with %s (%.0f copper): trade completion overlapped another trade.", s.partner, copper))
+    end
+end
+
+function Trade:RetainAmbiguousTransfer(s)
+    if s.ambiguous then return end
+    WarnOverlappingTransfer(s)
+    s.ambiguous = true
+    if IsCashout(s.role) then
+        table.insert(self._ambiguousReservations, s)
+    end
+end
+
+local function GetUnresolvedAmbiguous(trade, now)
+    local unresolved = trade._unresolvedAmbiguous
+    if unresolved and now <= unresolved.expiresAt and unresolved.count > 0 then return unresolved end
+    trade._unresolvedAmbiguous = nil
+end
+
+local function ConsumeAmbiguousEvent(trade, unresolved)
+    unresolved.count = unresolved.count - 1
+    if unresolved.count <= 0 then trade._unresolvedAmbiguous = nil end
+end
+
+local function NoteAcceptedCompletion(trade, now, current)
+    trade._recentAcceptedCloseUntil = math.max(trade._recentAcceptedCloseUntil or 0, now + SNAPSHOT_TTL)
+    if current then current.hadPriorAcceptedClose = true end
+end
+
+local function RetainAmbiguousGroup(trade, current, now)
+    local queue = trade._overlapQueue
+    local outstanding = GetUnresolvedAmbiguous(trade, now)
+    local count = #queue + (outstanding and outstanding.count or 0) - 1
+    for _, prior in ipairs(queue) do trade:RetainAmbiguousTransfer(prior) end
+    if HasAcceptance(current) then
+        if not current.ambiguous then count = count + 1 end
+        trade:RetainAmbiguousTransfer(current)
+        MarkSnapshotClosed(current, now)
+    end
+    trade._overlapQueue = {}
+    trade._unresolvedAmbiguous = { count = count, expiresAt = now + SNAPSHOT_TTL }
+end
+
+function Trade:OnTradeCancelled()
+    local now = GetTime and GetTime() or 0
+    local queue, active = self._overlapQueue, self.active
+    PruneOverlapQueue(queue)
+    PruneOverlapQueue(self._ambiguousReservations)
+    if self.closedSnapshot and SnapshotExpired(self.closedSnapshot) then self.closedSnapshot = nil end
+    local closed = self.closedSnapshot
+    local unresolved = GetUnresolvedAmbiguous(self, now)
+    local released
+
+    if active then
+        if active.ambiguous then
+            MarkSnapshotClosed(active, now)
+            if unresolved then ConsumeAmbiguousEvent(self, unresolved) end
+            self:HideBanner()
+            return
+        elseif #queue > 0 then
+            if active.bothAccepted then
+                RetainAmbiguousGroup(self, active, now)
+            else
+                released = active._cancelCandidate
+                active._cancelCandidate = table.remove(queue, 1)
+            end
+        else
+            released = active._cancelCandidate or active
+            active._cancelCandidate = nil
+            active.cancelled, active.bothAccepted, active.localAccepted, active.confirmed = true, false, false, false
+            self:HideBanner()
+        end
+    elseif closed and not closed.bothAccepted then
+        released = closed._cancelCandidate or closed
+        self.closedSnapshot = nil
+    elseif #queue > 0 then
+        released = table.remove(queue, 1)
+    else
+        released = closed
+        self.closedSnapshot = nil
+    end
+    if released then released.cancelled = true end
+    if IsCashoutSnapshot(released) or (active and active.cancelled and IsCashoutSnapshot(active)) then
+        SyncLobbyReservationState()
+    end
+end
+
+function Trade:OnTradeClosed()
+    local active = self.active
+    if active then
+        MarkSnapshotClosed(active, GetTime and GetTime() or 0)
+        if not active.cancelled and not active.ambiguous then self.closedSnapshot = active end
+    end
+    self.active = nil
+    self:HideBanner()
+    if IsCashoutSnapshot(active) or (active and IsCashoutSnapshot(active._cancelCandidate)) then
+        SyncLobbyReservationState()
+    end
 end
 
 function Trade:OnTradeShow()
+    local now = GetTime and GetTime() or 0
+    local active, closed = self.active, self.closedSnapshot
+    local queue = self._overlapQueue
+    self.active, self.closedSnapshot = nil, nil
+    -- A new window can replace an old trade before its close event arrives.
+    local function QueuePrior(prior)
+        if not prior then return end
+        MarkSnapshotClosed(prior, now)
+        if not prior.ambiguous and not prior.cancelled then
+            if HasAcceptance(prior) then
+                table.insert(queue, prior)
+            elseif prior._cancelCandidate then
+                table.insert(queue, 1, prior._cancelCandidate)
+                prior._cancelCandidate = nil
+            end
+        end
+    end
+    QueuePrior(closed)
+    QueuePrior(active)
+    PruneOverlapQueue(queue)
+    PruneOverlapQueue(self._ambiguousReservations)
+    local unresolved = GetUnresolvedAmbiguous(self, now)
+    local recentUntil = self._recentAcceptedCloseUntil or 0
+    local hasRecentAccepted = #queue > 0 or (recentUntil > 0 and now <= recentUntil) or unresolved ~= nil
+
     self._tradeSeq = self._tradeSeq + 1
     local seq = self._tradeSeq
     local partner = GetTradePartnerFullName()
-    local ctx = self:ResolveTradeContext(partner)
+    local ctx = not FG.simMode and self:ResolveTradeContext(partner)
     self._intent = nil -- Consume intent on trade open
 
+    local G = FG.Games
     self.active = {
         seq = seq,
+        simMode = FG.simMode and true or false,
         partner = partner,
-        tableId = FG.Games:HasActiveSession() and FG.Games.state.tableId or 0,
+        tableId = G and G:HasActiveSession() and G.state.tableId or 0,
         confirmed = ctx and ctx.role ~= "BANK_TRADE",
+        bothAccepted = false,
+        hadPriorAcceptedClose = hasRecentAccepted,
         expectedPartner = partner,
         myCopper = 0,
         theirCopper = 0,
@@ -398,8 +667,10 @@ function Trade:OnTradeShow()
         autoFillCopper = ctx and ctx.autoFillCopper or 0,
         baseLabel = ctx and ctx.label or "",
     }
-    self.lastSnapshot = self.active
 
+    local cashout = IsCashoutSnapshot(self.active)
+    if cashout then CancelAutoStartForCashout() end
+    if cashout or IsCashoutSnapshot(active) or IsCashoutSnapshot(closed) then SyncLobbyReservationState() end
     if not ctx then
         self:HideBanner()
         return
@@ -409,29 +680,93 @@ function Trade:OnTradeShow()
     self:ShowBannerCtx(self.active, wantsFill and "PENDING" or ((ctx.autoFillCopper or 0) > 0 and "MANUAL" or "INFO"))
 
     if wantsFill then
-        local fillAmt = ctx.autoFillCopper
         -- Bind delayed fill strictly to this trade instance `seq` + `partner` and read back actual copper!
         FG:After(0.12, function()
-            if self.active and self.active.seq == seq and self.active.partner == partner and GetTradePartnerFullName() == partner and not HasAnyTradedItems() then
-                local ok = TrySetTradeCopper(fillAmt)
-                self:SnapshotTradeMoney()
-                self:ShowBannerCtx(self.active, ok and "FILLED" or "MANUAL")
+            if self.active and self.active.seq == seq and self.active.partner == partner then
+                self:FillTradeCopper(self.active)
             end
         end)
     end
 end
 
 function Trade:OnTradeComplete()
-    local snap = self.active or self.lastSnapshot
-    self.active = nil
-    self.lastSnapshot = nil
-    self:HideBanner()
-
-    if not snap or not snap.partner then return end
+    -- The completion notification has no partner or trade ID. An earlier
+    -- closed offer can still complete while the new window is open.
     local now = GetTime and GetTime() or 0
-    if snap.closedAt and (now - snap.closedAt) > SNAPSHOT_TTL then
-        return -- Expired snapshot
+    local queue = self._overlapQueue
+    PruneOverlapQueue(queue)
+    PruneOverlapQueue(self._ambiguousReservations)
+    local active, closed = self.active, self.closedSnapshot
+    if closed and SnapshotExpired(closed) then
+        self.closedSnapshot, closed = nil, nil
     end
+    local snap = active or closed
+    local unresolved = GetUnresolvedAmbiguous(self, now)
+    local candidate = snap and snap._cancelCandidate
+    if candidate and SnapshotExpired(candidate) then
+        snap._cancelCandidate, candidate = nil, nil
+    end
+    if #queue > 0 or (candidate and not unresolved) then
+        if candidate then
+            table.insert(queue, 1, candidate)
+            snap._cancelCandidate = nil
+        end
+        NoteAcceptedCompletion(self, now, active)
+        self.closedSnapshot = nil
+        if #queue == 1 and not unresolved and not HasAcceptance(snap) then
+            local prior = table.remove(queue, 1)
+            local synced = self:SettleSnapshot(prior)
+            if IsCashoutSnapshot(prior) and not synced then SyncLobbyReservationState() end
+        else
+            RetainAmbiguousGroup(self, snap, now)
+        end
+        if not active then self:HideBanner() end
+        return
+    end
+
+    if unresolved then
+        if HasAcceptance(snap) then
+            NoteAcceptedCompletion(self, now, active)
+            self:RetainAmbiguousTransfer(snap)
+            MarkSnapshotClosed(snap, now)
+        else
+            ConsumeAmbiguousEvent(self, unresolved)
+        end
+        if not active then
+            self.closedSnapshot = nil
+            self:HideBanner()
+            if IsCashoutSnapshot(candidate) then SyncLobbyReservationState() end
+        end
+        return
+    end
+    if not snap then return end
+    if not snap.ambiguous and (snap.cancelled or (snap.hadPriorAcceptedClose and not HasAcceptance(snap))) then
+        -- A duplicate completion and a second transfer with no acceptance
+        -- event look alike. Leave balances alone and flag it once.
+        if not snap.cancelled and not snap.disputeWarned and not snap.hasItems and snap.myCopper ~= snap.theirCopper then
+            snap.disputeWarned = true
+            WarnOverlappingTransfer(snap)
+        end
+        if not active then
+            self.closedSnapshot = nil
+            self:HideBanner()
+        end
+        return
+    end
+    self.active, self.closedSnapshot = nil, nil
+    self:HideBanner()
+    if HasAcceptance(snap) then NoteAcceptedCompletion(self, now) end
+    if snap.ambiguous then
+        MarkSnapshotClosed(snap, now)
+        return
+    end
+    local synced = self:SettleSnapshot(snap)
+    if IsCashoutSnapshot(snap) and not synced then SyncLobbyReservationState() end
+end
+
+function Trade:SettleSnapshot(snap)
+    if not snap or snap.ambiguous or snap.cancelled or snap.settled or not snap.partner or SnapshotExpired(snap) then return end
+    snap.settled = true
 
     -- Ignore ordinary item trades (e.g. buying flasks/enchants in raid) so gambling balances stay clean!
     if snap.hasItems then
@@ -446,26 +781,63 @@ function Trade:OnTradeComplete()
     local got = snap.theirCopper or 0
     if gave == 0 and got == 0 then return end
     local G = FG.Games
-    if snap.wrongPartner or not snap.confirmed or snap.expectedPartner ~= partner or snap.seq ~= self._tradeSeq then return end
-    local tableId = G:HasActiveSession() and G.state.tableId or 0
-    if snap.tableId ~= tableId or snap.role == "WITHDRAW" then return end
+    if snap.wrongPartner or not snap.confirmed or snap.expectedPartner ~= partner then return end
+    local tableId = G and G:HasActiveSession() and G.state.tableId or 0
+    if snap.role == "WITHDRAW" then return end
     local net = got - gave
     local expected = snap.expectedAmount or 0
-    if expected <= 0 or math.abs(net) ~= expected or math.min(got, gave) > 0 then
-        FG:PrintError("Trade amount differed from the confirmed offer. Bank and Ledger unchanged.")
+    local cashout = IsCashout(snap.role) and net < 0
+    local function WarnCashout()
+        FG:PrintError("Cash-out with " .. partner .. " (" .. tostring(-net) .. " copper) could not be reconciled with the Ledger.")
+    end
+    if snap.simMode ~= (FG.simMode and true or false) then
+        if cashout then WarnCashout() end
         return
+    end
+    if expected <= 0 or math.abs(net) ~= expected or math.min(got, gave) > 0 then
+        if cashout then WarnCashout()
+        else FG:PrintError("Trade amount differed from the confirmed offer. Bank and Ledger unchanged.") end
+        return
+    end
+    local hostBook = snap.role == "HOST_CASHOUT" or snap.role == "HOST_COLLECT"
+    if not hostBook and snap.tableId ~= tableId then
+        if cashout then WarnCashout() end
+        return
+    end
+    local hosting = G and G:IsHost() and FG:IsPlayerInGroup(partner)
+    local hostingPartner = hosting and (G:GetPlayerEntry(partner) or G.cashoutRequests[partner])
+    if hosting and hostBook and not hostingPartner then
+        for _, name in ipairs(G.state.spectators or {}) do
+            if FG:SamePlayer(name, partner) then
+                hostingPartner = true
+                break
+            end
+        end
     end
     if snap.role == "LEDGER_SETTLE" then
         if FG.Ledger:GetOwedBalance(partner) == net then
             FG.Ledger:AdjustOwed(partner, -net, "Trade tab settlement")
         end
-    elseif snap.role == "DEPOSIT" and net > 0 and G:IsHost() and FG:IsPlayerInGroup(partner) then
+    elseif snap.role == "DEPOSIT" and net > 0 and hosting then
         G:DepositToBank(partner, net, "Confirmed trade deposit")
-    elseif snap.role == "CASHOUT" and net < 0 and FG.Ledger:GetBankBalance(partner) >= expected then
-        if tableId == 0 then
-            FG.Ledger:AdjustBank(partner, net, "CASHOUT", 0, "Post-table Bank cash-out")
-        elseif G:IsHost() and FG:IsPlayerInGroup(partner) then
-            G:CashOutFromBank(partner, expected, "Confirmed trade cash-out")
+    elseif cashout then
+        if FG.Ledger:GetBankBalance(partner) < expected then
+            WarnCashout()
+        elseif hosting and (not hostBook or hostingPartner) then
+            if G:CashOutFromBank(partner, expected, "Confirmed trade cash-out") then return true end
+            WarnCashout()
+        elseif hostBook or tableId == 0 then
+            FG.Ledger:AdjustBank(partner, net, "CASHOUT", 0, hostBook and "Host Book cash-out" or "Post-table Bank cash-out")
+        else
+            WarnCashout()
+        end
+    elseif snap.role == "HOST_COLLECT" and net > 0 then
+        if FG.Ledger:GetBankBalance(partner) ~= -expected then
+            FG:PrintError("IOU collection from " .. partner .. " (" .. tostring(net) .. " copper) could not be reconciled with the Ledger.")
+        elseif hostingPartner then
+            G:DepositToBank(partner, net, "Host Book IOU collection")
+        else
+            FG.Ledger:AdjustBank(partner, net, "DEPOSIT", 0, "Host Book IOU collection")
         end
     end
 end
@@ -511,6 +883,7 @@ function Trade:SimulateBotTrade(botName, intentRole, intentAmount)
 
     -- Player Sim Mode: YOU are trading with the Bot Host (Jaina)! Never allow cashing out other bots!
     if FG.simAsPlayer then
+        if intentRole == "HOST_CASHOUT" or intentRole == "HOST_COLLECT" then return false end
         if G and G:HasActiveSession() and G.state.host == botName then
             local meFull = FG:GetMyFullName()
             local myBal = FG.Ledger and FG.Ledger:GetBankBalance(meFull) or 0
@@ -534,8 +907,8 @@ function Trade:SimulateBotTrade(botName, intentRole, intentAmount)
 
     local bal = FG.Ledger and FG.Ledger:GetBankBalance(botName) or 0
 
-    if intentRole == "CASHOUT" or (not intentRole and bal > 0 and G and G.state.phase == FG.PHASE.PAYOUT) then
-        if bal > 0 then
+    if IsCashout(intentRole) or (not intentRole and bal > 0 and G and G.state.phase == FG.PHASE.PAYOUT) then
+        if bal > 0 and (intentRole ~= "HOST_CASHOUT" or intentAmount == bal) then
             FG:Print(FG.COLORS.PURPLE .. "[SIM BANK]|r Cashed out " .. FG:FormatMoney(bal) .. " to " .. short .. " (1 netted trade!).")
             if G and G:HasActiveSession() and G:IsHost() then
                 G:CashOutFromBank(botName, bal, "Sim Bank cash-out")
@@ -544,6 +917,16 @@ function Trade:SimulateBotTrade(botName, intentRole, intentAmount)
             end
             return true
         end
+        if intentRole == "HOST_CASHOUT" then return false end
+    end
+
+    if intentRole == "HOST_COLLECT" then
+        if bal >= 0 or intentAmount ~= -bal then return false end
+        if G and G:IsHost() and G:GetPlayerEntry(botName) then
+            return G:DepositToBank(botName, intentAmount, "Sim Host Book IOU collection")
+        end
+        FG.Ledger:AdjustBank(botName, intentAmount, "DEPOSIT", 0, "Sim Host Book IOU collection")
+        return true
     end
 
     if intentRole == "DEPOSIT" or (G and G:HasActiveSession() and G:IsHost()) then

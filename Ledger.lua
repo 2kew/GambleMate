@@ -133,18 +133,36 @@ end
 ---------------------------------------------------------------------
 -- Persisted Session Deduplication (Prevents Double-Counting on /reload)
 ---------------------------------------------------------------------
-function Ledger:HasRecordedSession(sessionId)
-    if not sessionId or sessionId == 0 then return false end
-    local db = self:GetDB()
-    return (db.recordedSessions and db.recordedSessions[tostring(sessionId)]) and true or false
+local function RecordedSessionKey(sessionId, host, tableId)
+    if host and tableId then
+        return host .. ":" .. tostring(tableId) .. ":" .. tostring(sessionId)
+    end
+    return tostring(sessionId)
 end
 
-function Ledger:MarkSessionRecorded(sessionId)
+function Ledger:HasRecordedSession(sessionId, host, tableId)
+    if not sessionId or sessionId == 0 then return false end
+    local db = self:GetDB()
+    if db.recordedSessions and (db.recordedSessions[tostring(sessionId)]
+        or db.recordedSessions[RecordedSessionKey(sessionId, host, tableId)]) then
+        return true
+    end
+    if not host or not tableId then
+        -- A legacy caller has only the round ID.
+        local suffix = ":" .. tostring(sessionId)
+        for _, key in ipairs(db.recordedOrder or {}) do
+            if tostring(key):sub(-#suffix) == suffix then return true end
+        end
+    end
+    return false
+end
+
+function Ledger:MarkSessionRecorded(sessionId, host, tableId)
     if not sessionId or sessionId == 0 then return end
     local db = self:GetDB()
     db.recordedSessions = db.recordedSessions or {}
     db.recordedOrder = db.recordedOrder or {}
-    local k = tostring(sessionId)
+    local k = RecordedSessionKey(sessionId, host, tableId)
     if not db.recordedSessions[k] then
         db.recordedSessions[k] = true
         table.insert(db.recordedOrder, k)
@@ -256,11 +274,11 @@ end
 
 function Ledger:RecordSettledSession(state)
     if not state or not state.players or #state.players == 0 then return end
-    if state.sessionId and self:HasRecordedSession(state.sessionId) then
+    if state.sessionId and self:HasRecordedSession(state.sessionId, state.host, state.tableId) then
         return
     end
     if state.sessionId then
-        self:MarkSessionRecorded(state.sessionId)
+        self:MarkSessionRecorded(state.sessionId, state.host, state.tableId)
     end
 
     local me = FG:GetMyFullName()
@@ -545,7 +563,11 @@ function Ledger:BuildMyGuildProfile()
     local db = self:GetDB()
     local sum = (db and db.summary) or {}
     local games = (db and db.games) or {}
-    local _, cls = UnitClass and UnitClass("player") or nil
+    local cls
+    if UnitClass then
+        local _, classToken = UnitClass("player")
+        cls = classToken
+    end
     local played, wins, losses, ties = 0, 0, 0, 0
     local byGame = {}
     for _, gid in ipairs(FG.GAME_ORDER) do

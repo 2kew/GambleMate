@@ -32,6 +32,18 @@ local DIE_FACES = {
     [6] = { true,  true,  true,  false, true,  true,  true  },
 }
 
+local function PlayerWonPayout(st, player)
+    return st.phase == FG.PHASE.PAYOUT and player ~= nil and player.status ~= "NEXT" and (player.net or 0) > 0
+end
+
+local function FormatTotePayout(tote)
+    local amount = FG:FormatMoneyPlain(tote.pay)
+    if tote.maxPay and tote.maxPay > tote.pay then
+        return amount .. "–" .. FG:FormatMoneyPlain(tote.maxPay)
+    end
+    return string.format("%s (%.1fx)", amount, tote.mult)
+end
+
 ---------------------------------------------------------------------
 -- Initialization & Public Show/Hide API
 ---------------------------------------------------------------------
@@ -79,6 +91,7 @@ function UI:Init()
         self:HandleCombatVisibility(inCombat, who)
     end)
     FG:RegisterCallback("COMBAT_PAUSE_CHANGED", function(paused, who)
+        self:UpdateStageAnimationClock()
         if paused then
             self:SetTugKeyboardActive(false)
         end
@@ -96,8 +109,8 @@ end
 
 function UI:HandleCombatVisibility(inCombat, who)
     if inCombat then
+        self:SetTugKeyboardActive(false)
         if FG:IsHideOnCombat() then
-            self:SetTugKeyboardActive(false)
             local wasMain = (self.frame and self.frame:IsShown()) and true or false
             local wasStats = (FG.UI_Stats and FG.UI_Stats.frame and FG.UI_Stats.frame:IsShown()) and true or false
             if wasMain or wasStats then
@@ -111,6 +124,7 @@ function UI:HandleCombatVisibility(inCombat, who)
             end
         end
     else
+        self:SetTugKeyboardActive(false)
         local restoreMain = self._combatHidMain
         local restoreStats = self._combatHidStats
         self._combatHidMain = false
@@ -127,19 +141,22 @@ function UI:HandleCombatVisibility(inCombat, who)
             local resumeNote = (FG.Games and FG.Games:HasActiveSession()) and " & resumed" or ""
             FG:Print(FG.COLORS.GREEN .. "Combat ended — Gamble Mate restored" .. resumeNote .. "!|r")
         end
+        if not restoreMain then self:Refresh() end
     end
 end
 
 function UI:Toggle()
     if not self.frame then return end
     if self.frame:IsShown() then
-        self.frame:Hide()
+        self:Hide()
     else
         self:Show()
     end
 end
 
 function UI:Show()
+    if FG:IsHideOnCombat() and FG:IsAnyMemberInCombat() then return end
+    self._combatHidMain = false
     if self.frame then
         self.frame:Show()
         self:Refresh()
@@ -153,9 +170,22 @@ function UI:Show()
 end
 
 function UI:Hide()
+    self._combatHidMain = false
     if self.frame then
         self.frame:Hide()
     end
+end
+
+function UI:DismissTablePopover()
+    local popovers = { "pokerRaisePopover", "railPickPopover", "buyInPopover", "settingsPopover" }
+    for _, key in ipairs(popovers) do
+        local popover = self[key]
+        if popover and popover:IsShown() then
+            popover:Hide()
+            return true
+        end
+    end
+    return false
 end
 
 ---------------------------------------------------------------------
@@ -305,7 +335,16 @@ function UI:BuildFrame()
     f:SetClampedToScreen(true)
     f:RegisterEvent("DISPLAY_SIZE_CHANGED")
     f:RegisterEvent("UI_SCALE_CHANGED")
-    f:SetScript("OnEvent", function() self:Refresh() end)
+    f:RegisterEvent("PLAYER_REGEN_DISABLED")
+    f:RegisterEvent("PLAYER_REGEN_ENABLED")
+    f:SetScript("OnEvent", function(_, event)
+        if event == "PLAYER_REGEN_DISABLED" then
+            self:SetTugKeyboardActive(false)
+        else
+            if event == "PLAYER_REGEN_ENABLED" then self:SetTugKeyboardActive(false) end
+            self:Refresh()
+        end
+    end)
     T:WindowShell(f)
 
     if FG.db and FG.db.settings and FG.db.settings.windowPos then
@@ -314,11 +353,27 @@ function UI:BuildFrame()
         f:SetPoint(pos[1], UIParent, pos[2], pos[3], pos[4])
     end
 
+    local escape
     if UISpecialFrames then
-        table.insert(UISpecialFrames, "GambleMateMainFrame")
+        -- Register one Escape target for the table and its popovers. It stays
+        -- available in combat without taking keyboard focus or hooking Blizzard.
+        escape = CreateFrame("Frame", "GambleMateTableEscape", f)
+        table.insert(UISpecialFrames, "GambleMateTableEscape")
+        escape:SetScript("OnHide", function(target)
+            if target:IsShown() or not f:IsShown() then return end
+            if self:DismissTablePopover() then
+                target:Show()
+            else
+                self:Hide()
+            end
+        end)
+        f:SetScript("OnShow", function() escape:Show() end)
     end
 
     f:SetScript("OnHide", function()
+        if escape then escape:Hide() end
+        self:SetTugKeyboardActive(false)
+        self:StopAllStageAnimations(true)
         if self.settingsPopover and self.settingsPopover:IsShown() then
             self.settingsPopover:Hide()
         end
@@ -572,7 +627,7 @@ function UI:BuildHeader(f)
     end)
 
     -- Drawn Hide Window X Button
-    local closeBtn = T:CloseButton(hdr, function() f:Hide() end)
+    local closeBtn = T:CloseButton(hdr, function() self:Hide() end)
     closeBtn:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
     T:AttachTooltip(closeBtn, "Hide Window", "Hides the window without closing the active table.", "ANCHOR_BOTTOM")
 end
@@ -1071,7 +1126,7 @@ function UI:BuildContextStrip(parent)
     changeBetBtn:Hide()
     bar.changeBetBtn = changeBetBtn
 
-    -- Change Buy-In Popover (DIALOG strata, UISpecialFrames Escape priority)
+    -- Change Buy-In Popover
     local bPop = CreateFrame("Frame", "GambleMateBuyInPopover", UIParent)
     bPop:SetSize(276, 166)
     bPop:SetFrameStrata("DIALOG")
@@ -1082,7 +1137,6 @@ function UI:BuildContextStrip(parent)
     T:Gradient(bPopBg, "VERTICAL", T.C.bg3, T.C.bg3Top)
     T:Border(bPop, { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.45 }, 1, 1)
     T:Shine(bPop)
-    if UISpecialFrames then table.insert(UISpecialFrames, "GambleMateBuyInPopover") end
 
     local bEb = bPop:CreateFontString(nil, "OVERLAY")
     bEb:SetFontObject(T.F.label)
@@ -1111,6 +1165,7 @@ function UI:BuildContextStrip(parent)
         prefixIcon  = FG.ICONS.COIN,
         placeholder = "e.g. 25g",
         onCommit    = function(txt) ApplyNewBuyIn(FG:ParseGoldInput(txt)) end,
+        onEscape    = function() bPop:Hide() end,
     })
     bInp:SetPoint("TOPLEFT", bPop, "TOPLEFT", 12, -28)
     bPop.input = bInp
@@ -1738,14 +1793,15 @@ function UI:RefreshBetBoard(st)
             local oddsStr
             if isTug then
                 local bet = st.betCopper or 0
-                local winPay = bet * 2
-                oddsStr = (activeCnt > 0) and string.format("2.0x (%s) · %d ready", FG:FormatMoneyPlain(winPay), activeCnt) or "Click to join side"
+                local winPay = G:ComputePvpDistribution(bet * 2, 1)
+                local tugMult = (bet > 0) and (winPay / bet) or 0
+                oddsStr = (activeCnt > 0) and string.format("%.1fx (%s) · %d ready", tugMult, FG:FormatMoneyPlain(winPay), activeCnt) or "Click to join side"
             else
                 oddsStr = (mult and mult > 0) and string.format("Implied %.1fx (%s)", mult, FG:FormatMoneyPlain(pay or 0)) or "Even odds"
             end
             bc.oddsTxt:SetText(oddsStr)
             if isWin then
-                bc.pickChip:SetTone("solidGold"); bc.pickChip:SetText(isMySide and "YOU WON!" or "WINNERS"); bc.pickChip:Show()
+                bc.pickChip:SetTone("solidGold"); bc.pickChip:SetText(isMySide and PlayerWonPayout(st, me) and "YOU WON!" or "WINNERS"); bc.pickChip:Show()
             elseif isMySide then
                 bc.pickChip:SetTone("emerald"); bc.pickChip:SetText(isTug and "YOUR TEAM" or "YOUR BET"); bc.pickChip:Show()
             else
@@ -1824,7 +1880,7 @@ function UI:RefreshBetBoard(st)
             local pl = shown[i].p
             local rk = shown[i].rank
             local isMeRow = FG:IsMe(pl.name)
-            local isWin = (st.phase == FG.PHASE.PAYOUT and (pl.net or 0) > 0)
+            local isWin = PlayerWonPayout(st, pl)
             dt.rankTxt:SetText((pl.roll ~= nil) and (((rk == 1) and T:Hex("gold") or T:Hex("muted")) .. "#" .. rk .. "|r") or (T:Hex("muted") .. "·|r"))
             local r, g, b = FG:GetClassColorRGB(pl.name)
             dt.nameTxt:SetTextColor(r, g, b, 1)
@@ -1855,7 +1911,12 @@ function UI:RefreshBetBoard(st)
     local isToteGame = (st.game == FG.GAMES.RACE or st.game == FG.GAMES.DEATHROLL)
     local isSittingOut = (me ~= nil and (st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT) and me.nextVote == "SKIP")
     if isSittingOut then
-        bd.title:SetText(T:Hex("amber") .. "SITTING OUT THIS ROUND|r " .. T:Hex("muted") .. "· Click any " .. (isRace and "horse" or "card") .. " to jump back in!|r")
+        local instruction = ""
+        if st.phase == FG.PHASE.LOBBY then
+            local action = isMeRail and (isRace and "any horse" or "any card") or "Lock Bet"
+            instruction = " " .. T:Hex("muted") .. "· Click " .. action .. " to jump back in!|r"
+        end
+        bd.title:SetText(T:Hex("amber") .. "SITTING OUT THIS ROUND|r" .. instruction)
     elseif isMeRail then
         local tgt = me.backTarget and G:GetPlayerEntry(me.backTarget) or nil
         local tgtLabel = tgt and FG:ShortName(tgt.name) or "None"
@@ -1873,7 +1934,7 @@ function UI:RefreshBetBoard(st)
             local tote = G:GetSeatToteOdds(tgt.name)
             tgtLabel = T:Hex("gold") .. tgtLabel .. "|r"
             if tote.pay > 0 then
-                oddsNote = string.format(" %s· Pays %s (%.1fx)|r", T:Hex("gold"), FG:FormatMoneyPlain(tote.pay), tote.mult)
+                oddsNote = " " .. T:Hex("gold") .. "· Pays " .. FormatTotePayout(tote) .. "|r"
             end
         else
             tgtLabel = T:Hex("gold") .. tgtLabel .. "|r"
@@ -2004,11 +2065,11 @@ function UI:RefreshBetBoard(st)
         else
             sc._isOpenSeat = false
             local isMeSeat = FG:IsMe(sp.name)
-            local isMyBet = (isMeRail and not isSittingOut and me.backTarget == sp.name)
+            local isMyBet = (isMeRail and not isSittingOut and me.status ~= "NEXT" and me.backTarget == sp.name)
             local isMyNext = (isMeRail and me.nextBackTarget == sp.name)
             local isTurn = (st.phase == FG.PHASE.PLAYING and curTurn ~= nil and curTurn.name == sp.name)
             local isFold = (sp.status == "FOLD" or sp.status == "OUT")
-            local isWin = (st.phase == FG.PHASE.PAYOUT and (sp.net or 0) > 0)
+            local isWin = PlayerWonPayout(st, sp)
             -- PAYOUT is a clean read-only results screen (never clickable so winning horses can't falsely show YOU WON!)
             local canClick = (st.phase ~= FG.PHASE.PAYOUT)
                 and ((isMeRail and not (isPreFlop and sp.status == "FOLD"))
@@ -2051,9 +2112,9 @@ function UI:RefreshBetBoard(st)
                     if sp.status == "OUT" then
                         statusLine = T:Hex("crimson") .. "Rolled 1 (OUT)|r"
                     elseif sp.roll then
-                        statusLine = "Rolled " .. T:Hex("gold") .. sp.roll .. "|r" .. (tote.pay > 0 and (" · " .. string.format("%.1fx", tote.mult)) or "")
+                        statusLine = "Rolled " .. T:Hex("gold") .. sp.roll .. "|r" .. (tote.pay > 0 and (" · " .. FormatTotePayout(tote)) or "")
                     else
-                        statusLine = (tote.pay > 0) and (T:Hex("gold") .. string.format("Pays %.1fx (%s)|r", tote.mult, FG:FormatMoneyPlain(tote.pay))) or (T:Hex("emerald") .. "Ready|r")
+                        statusLine = (tote.pay > 0) and (T:Hex("gold") .. "Pays " .. FormatTotePayout(tote) .. "|r") or (T:Hex("emerald") .. "Ready|r")
                     end
                 elseif st.game == FG.GAMES.SLOTS and #(sp.reels or {}) == 3 then
                     statusLine = G:FormatSlotIconInline(sp.reels[1], 13) .. " " .. G:FormatSlotIconInline(sp.reels[2], 13) .. " " .. G:FormatSlotIconInline(sp.reels[3], 13) .. " " .. (sp.resultText or "")
@@ -2066,8 +2127,9 @@ function UI:RefreshBetBoard(st)
 
             -- Badge priority: YOUR BET > NEXT > YOU > WIN
             if isMyBet then
-                sc.badge:SetTone(isWin and "solidGold" or "emerald")
-                sc.badge:SetText(isWin and "YOU WON!" or "YOUR BET")
+                local won = PlayerWonPayout(st, me)
+                sc.badge:SetTone(won and "solidGold" or "emerald")
+                sc.badge:SetText(won and "YOU WON!" or "YOUR BET")
                 sc.badge:Show()
             elseif isMyNext then
                 sc.badge:SetTone("azure")
@@ -2185,7 +2247,8 @@ function UI:RefreshBetBoard(st)
             if isToteGame then
                 local tote = G:GetSeatToteOdds(sp.name)
                 if tote.pay > 0 then
-                    table.insert(ttLines, string.format("Live Tote Payout: %s (%.1fx) if #%d wins!", FG:FormatMoneyPlain(tote.pay), tote.mult, i))
+                    local outcome = st.game == FG.GAMES.DEATHROLL and st.deathrollMode == "SUDDEN" and "survives" or "wins"
+                    table.insert(ttLines, string.format("Projected payout: %s if #%d %s", FormatTotePayout(tote), i, outcome))
                 end
             elseif st.game == FG.GAMES.POKER then
                 table.insert(ttLines, "Side Bettors backing the winner split all Side Bets + 20% of the Main Pot!")
@@ -2873,6 +2936,7 @@ function UI:BuildStageLobby(parent)
 
     local nameInp = T:Input(nameBar, 188, 28, {
         placeholder = "Name your mount...",
+        maxLetters  = 20,
         tooltip     = "Mount Name",
         tooltipBody = "Give your mount a funny name (up to 20 characters). Press Enter or click Save!",
         onCommit    = function(txt)
@@ -2880,7 +2944,6 @@ function UI:BuildStageLobby(parent)
             CommitMountConfig(nil, txt)
         end,
     })
-    if nameInp.box and nameInp.box.SetMaxLetters then nameInp.box:SetMaxLetters(20) end
     nameInp:SetPoint("LEFT", nameBar, "LEFT", 0, 0)
     self.raceNameInput = nameInp
 
@@ -4468,18 +4531,16 @@ function UI:BuildStageTug(parent)
     local keyCap = CreateFrame("Frame", nil, p)
     keyCap:SetAllPoints()
     keyCap:EnableKeyboard(false)
+    keyCap:Hide()
     keyCap:SetScript("OnKeyDown", function(selfK, key)
         local k = tostring(key or ""):upper()
-        local isPullKey = (k == "A" or k == "D")
+        local isPullKey = (k == "A" or k == "D") and self:IsTugKeyboardEligible()
         if selfK.SetPropagateKeyboardInput and not (InCombatLockdown and InCombatLockdown()) then
             pcall(selfK.SetPropagateKeyboardInput, selfK, not isPullKey)
         end
-        if isPullKey and FG.Games then
+        if isPullKey then
             FG.Games:RecordLocalTugPull(k)
         end
-    end)
-    keyCap:SetScript("OnHide", function()
-        self:SetTugKeyboardActive(false)
     end)
     self.tugKeyFrame = keyCap
 
@@ -4602,7 +4663,6 @@ function UI:BuildActionBar(parent)
     T:Gradient(rBg, "VERTICAL", T.C.bg3, T.C.bg3Top)
     T:Border(rPop, { T.C.gold[1], T.C.gold[2], T.C.gold[3], 0.50 }, 1, 1)
     T:Shine(rPop)
-    if UISpecialFrames then table.insert(UISpecialFrames, "GambleMatePokerRaisePopover") end
 
     local rEb = rPop:CreateFontString(nil, "OVERLAY")
     rEb:SetFontObject(T.F.label)
@@ -4641,7 +4701,10 @@ function UI:BuildActionBar(parent)
 
     local function SubmitCustomRaise(addCopper)
         local ctx = rPop._ctx
-        if not ctx then rPop:Hide(); return end
+        if not rPop:IsShown() or not ctx or not self:IsPokerActionCurrent(ctx.sessionId, ctx.turnSeq) then
+            rPop:Hide()
+            return
+        end
         addCopper = math.floor(tonumber(addCopper) or 0)
         if addCopper <= 0 then
             rPop.input:SetError("Enter a valid amount")
@@ -4660,8 +4723,7 @@ function UI:BuildActionBar(parent)
         end
         rPop.input:SetError(nil)
         rPop:Hide()
-        FG:PlaySound("COIN")
-        FG.Games:SendAction((ctx.toCall > 0 and "RAISE:" or "BET:") .. tostring(addCopper))
+        self:SendPokerAction((ctx.toCall > 0 and "RAISE:" or "BET:") .. tostring(addCopper), ctx.sessionId, ctx.turnSeq, "COIN")
     end
 
     local rInp = T:Input(rPop, 174, 28, {
@@ -4669,6 +4731,7 @@ function UI:BuildActionBar(parent)
         placeholder = "e.g. 5g",
         onChange    = function(txt) UpdateRaisePreview(txt) end,
         onCommit    = function(txt) SubmitCustomRaise(FG:ParseGoldInput(txt)) end,
+        onEscape    = function() rPop:Hide() end,
     })
     rInp:SetPoint("TOPLEFT", rPop, "TOPLEFT", 12, -28)
     rPop.input = rInp
@@ -4720,6 +4783,8 @@ function UI:BuildActionBar(parent)
 
     function rPop:OpenFor(anchor, ctx)
         self._ctx = ctx
+        ctx.sessionId = FG.Games.state.sessionId
+        ctx.turnSeq = FG.Games.state.turnSeq
         self.eyebrow:SetText(ctx.toCall > 0 and "CUSTOM RAISE (+ABOVE CALL)" or "CUSTOM BET")
         self.goBtn:SetLabel(ctx.toCall > 0 and "Raise" or "Bet")
         self.maxTxt:SetText("Max " .. FG:FormatMoneyPlain(ctx.maxAdd))
@@ -4746,7 +4811,6 @@ function UI:BuildActionBar(parent)
     T:Gradient(rpBg, "VERTICAL", T.C.bg3, T.C.bg3Top)
     T:Border(rp, { T.C.azure[1], T.C.azure[2], T.C.azure[3], 0.65 }, 1, 1)
     T:Shine(rp)
-    if UISpecialFrames then table.insert(UISpecialFrames, "GambleMateRailPickPopover") end
 
     local rpEb = rp:CreateFontString(nil, "OVERLAY")
     rpEb:SetFontObject(T.F.label)
@@ -4950,6 +5014,24 @@ function UI:LayoutActionButtons(btns, showSkip)
     local statusW = math.max(140, 672 + rightX - 34)
     bar.title:SetWidth(statusW)
     bar.sub:SetWidth(statusW)
+end
+
+function UI:IsPokerActionCurrent(sessionId, turnSeq)
+    local G = FG.Games
+    local st = G.state
+    return self.activeMainView == "TABLE" and st.game == FG.GAMES.POKER and st.phase == FG.PHASE.PLAYING
+        and not G:IsCombatPaused() and G:IsMyTurn() and st.sessionId == sessionId and st.turnSeq == turnSeq
+end
+
+function UI:SendPokerAction(action, sessionId, turnSeq, sound)
+    if not self:IsPokerActionCurrent(sessionId, turnSeq) then return end
+    local now = GetTime()
+    if self._pokerSentSession == sessionId and self._pokerSentTurn == turnSeq
+        and now - self._pokerSentAt < 1 then return end
+    self._pokerSentSession, self._pokerSentTurn = sessionId, turnSeq
+    self._pokerSentAt = now
+    FG:PlaySound(sound)
+    FG.Games:SendAction(action)
 end
 
 function UI:RefreshActionBar(st)
@@ -5209,6 +5291,7 @@ function UI:RefreshActionBar(st)
             local stName = (pk.street == "PREFLOP" and "Pre-Flop") or (pk.street == "FLOP" and "Flop")
                 or (pk.street == "TURN" and "Turn") or (pk.street == "RIVER" and "River") or "Showdown"
             if isMyTurn and me then
+                local sessionId, turnSeq = st.sessionId, st.turnSeq
                 local toCall = math.max(0, (pk.currentBet or 0) - (me.streetBet or 0))
                 local step = pk.betStep or G:GetPokerUnitCopper()
                 local avail = isHost and G:GetHostLiquidityStatus().freeGold or (me.bankCopper or 0)
@@ -5221,16 +5304,16 @@ function UI:RefreshActionBar(st)
                     label = "Fold", variant = "danger", width = 76,
                     onClick = function()
                         if self.pokerRaisePopover then self.pokerRaisePopover:Hide() end
-                        FG:PlaySound("STAND"); G:SendAction("FOLD")
+                        self:SendPokerAction("FOLD", sessionId, turnSeq, "STAND")
                     end,
                 })
                 table.insert(btns, {
                     label = (toCall > 0) and ("Call " .. FG:FormatMoneyPlain(math.min(toCall, math.max(0, avail)))) or "Check",
                     variant = "secondary", width = 104,
-                    enabled = not isHost or toCall <= avail,
+                    enabled = toCall == 0 or (avail > 0 and (not isHost or toCall <= avail)),
                     onClick = function()
                         if self.pokerRaisePopover then self.pokerRaisePopover:Hide() end
-                        FG:PlaySound("CLICK"); G:SendAction(toCall > 0 and "CALL" or "CHECK")
+                        self:SendPokerAction(toCall > 0 and "CALL" or "CHECK", sessionId, turnSeq, "CLICK")
                     end,
                 })
                 table.insert(btns, {
@@ -5241,6 +5324,7 @@ function UI:RefreshActionBar(st)
                         and ("Choose Min (" .. FG:FormatMoneyPlain(math.min(step, maxAdd)) .. "), 1/2 Pot, Pot, All-In, or type any custom amount.")
                         or (((pk.streetRaises or 0) >= 2) and "Max 2 raises per street." or "Not enough chips in your Table Bank."),
                     onClick = function(selfBtn)
+                        if not self:IsPokerActionCurrent(sessionId, turnSeq) then return end
                         FG:PlaySound("CLICK")
                         if self.pokerRaisePopover:IsShown() then
                             self.pokerRaisePopover:Hide()
@@ -6247,11 +6331,41 @@ function UI:RenderSlotReels(r1, r2, r3, isFinal)
     end
 end
 
+function UI:IsTableStageVisible(stage)
+    return self.activeMainView == "TABLE" and stage and stage:IsVisible()
+        and FG.Games and FG.Games:HasActiveSession()
+end
+
+function UI:StopAllStageAnimations(includeCelebration)
+    self._animationKey = nil
+    if self.battleAnimTicker or self._battleFxTicker then self._loadedBattleSession = nil end
+    if self.raceAnimTicker or self._racePendingStart then self._loadedRaceSession = nil end
+    local tickers = { "diceAnimTicker", "battleAnimTicker", "raceAnimTicker", "slotAnimTicker" }
+    if includeCelebration then table.insert(tickers, "epicAnimTicker") end
+    for _, key in ipairs(tickers) do
+        local ticker = self[key]
+        if ticker and ticker.Cancel then ticker:Cancel() end
+        self[key] = nil
+    end
+    if FG.Games then
+        FG.Games:CancelPausableTimer("race_open")
+        if self.battleBox1 and self.battleBox1.model then FG.Games:CancelPausableTimer(self.battleBox1.model) end
+        if self.battleBox2 and self.battleBox2.model then FG.Games:CancelPausableTimer(self.battleBox2.model) end
+    end
+    self._racePendingStart = false
+    self._battleRunId = (self._battleRunId or 0) + 1
+    self._raceRunId = (self._raceRunId or 0) + 1
+    self:ResetBattleFX()
+    self:StopRaceWinnerSparkles()
+    if includeCelebration and self.epicOverlay then self.epicOverlay:Hide() end
+end
+
 function UI:PlaySlotAnimation(playerName)
     local p = FG.Games:GetPlayerEntry(playerName)
     if not p or #(p.reels or {}) < 3 then return end
     local target = { p.reels[1], p.reels[2], p.reels[3] }
     self._lastSlotPlayer = p.name
+    if not self:IsTableStageVisible(self.stageSlots) then return end
 
     if self.slotLastChip then
         self.slotLastChip:SetTone("azure")
@@ -6316,18 +6430,22 @@ end
 
 function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
     local T = FG.Theme
+    local roller = FG.Games:GetPlayerEntry(rollerName)
+    local st = FG.Games.state
+    self._lastDiceRoll = {
+        player = rollerName, roll = finalRoll, max = maxRoll,
+        sessionId = st.sessionId, forced = roller and roller.forcedRoll,
+    }
+    if not self:IsTableStageVisible(self.stageDice) then return end
     if not self.visualDie1 or not self.visualDie2 or not self.diceRollBox or not self.diceFelt then return end
     if self.diceAnimTicker and self.diceAnimTicker.Cancel then
         self.diceAnimTicker:Cancel()
         self.diceAnimTicker = nil
     end
 
-    self._lastDiceRoll = { player = rollerName, roll = finalRoll, max = maxRoll, sessionId = FG.Games.state and FG.Games.state.sessionId or 0 }
     FG:PlaySound("DICE_TICK")
 
     local who = FG:ShortName(rollerName or "?")
-    local roller = FG.Games:GetPlayerEntry(rollerName)
-    self._lastDiceRoll.forced = roller and roller.forcedRoll
     if self._lastDiceRoll.forced then who = who .. " (host roll)" end
     local ceiling = math.max(1, tonumber(maxRoll) or 1000)
     local target = tonumber(finalRoll) or 1
@@ -6416,7 +6534,8 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
             self.diceRollNumTxt:SetTextColor(col[1], col[2], col[3], 1)
             self.diceRollNumTxt:SetText(tostring(target))
             self.diceRollWhoTxt:SetText(who .. " · 1-" .. ceiling)
-            self.diceRollBox._border:SetColor(isDeathOne and T.C.crimson or T.C.emerald)
+            local resultColor = isDeathOne and T.C.crimson or (FG.Games:IsCombatPaused() and T.C.line2 or T.C.emerald)
+            self.diceRollBox._border:SetColor(resultColor)
             if isDeathOne then self.diceRollBox._glow:Show(false) end
 
             -- 3D Character reaction pose (CHEER on huge roll, DEATH/WOUND on Deathroll 1!)
@@ -6432,7 +6551,7 @@ function UI:PlayDiceAnimation(rollerName, finalRoll, maxRoll)
                 end
             end
             if self.diceRollerCard then
-                self.diceRollerCard._border:SetColor(isDeathOne and T.C.crimson or T.C.emerald)
+                self.diceRollerCard._border:SetColor(resultColor)
             end
             if self.diceRollerNameTxt then
                 self.diceRollerNameTxt:SetText(who .. " rolled " .. tostring(target))
@@ -6460,7 +6579,8 @@ end
 function UI:PlayEpicCelebration(titleText, subText, tier)
     local T = FG.Theme
     local epic = self.epicOverlay
-    if not epic then return end
+    if not epic or not self:IsTableStageVisible(self.stageCard)
+        or FG.Games.state.phase == FG.PHASE.LOBBY then return end
     if self.epicAnimTicker and self.epicAnimTicker.Cancel then
         self.epicAnimTicker:Cancel()
         self.epicAnimTicker = nil
@@ -6560,8 +6680,9 @@ function UI:TriggerRoundSettledCelebration(st)
     if not st or not st.players then return end
     local potTxt = FG:FormatMoneyPlain(st.potCopper or 0)
     local me = FG.Games:GetMyPlayerEntry()
-    local myNet = me and (me.net or 0) or nil
-    local iWon  = (myNet ~= nil and myNet > 0)
+    local participated = me and me.status ~= "NEXT"
+    local myNet = participated and (me.net or 0) or nil
+    local iWon  = PlayerWonPayout(st, me)
     local iLost = (myNet ~= nil and myNet < 0)
 
     local function ShowPersonalOutcome(winTitle, winSub, loseTitle, winnerSummary, megaWin)
@@ -6570,7 +6691,7 @@ function UI:TriggerRoundSettledCelebration(st)
         elseif iLost then
             self:PlayEpicCelebration(loseTitle .. " (" .. FG:FormatMoneyPlain(myNet) .. ")", winnerSummary, "LOSE")
         else
-            self:PlayEpicCelebration(me and "PUSH" or "ROUND COMPLETE", winnerSummary, "NEUTRAL")
+            self:PlayEpicCelebration(participated and "PUSH" or "ROUND COMPLETE", winnerSummary, "NEUTRAL")
         end
     end
 
@@ -6649,6 +6770,7 @@ function UI:TriggerRoundSettledCelebration(st)
         )
     elseif st.game == FG.GAMES.BLACKJACK then
         if me then
+            if me.status == "NEXT" then return end
             if me.resultText and me.resultText:find("BLACKJACK", 1, true) and iWon then
                 self:PlayEpicCelebration("BLACKJACK!", "Natural 21 · You win " .. FG:FormatMoneyPlain(me.net, true), "MEGA")
             elseif iWon then
@@ -6947,6 +7069,48 @@ function UI:RenderBattleFrame(matchupId, hp1, hp2, logLine, winnerSide, dmg1, dm
     if self.battleLogTxt and logLine then self.battleLogTxt:SetText(logLine) end
 end
 
+local function StageRoundPlaying(tableId, sid, game)
+    local current = FG.Games.state
+    return current.phase == FG.PHASE.PLAYING and current.sessionId == sid
+        and current.tableId == tableId and current.game == game
+end
+
+local function StageAnimationKey(st)
+    return table.concat({ st.tableId, st.sessionId, st.game }, ":")
+end
+
+function UI:UpdateStageAnimationClock()
+    local clock, G = self._animClock, FG.Games
+    if not clock then return 0 end
+    if not G or not G:HasActiveSession() or G.state.phase ~= FG.PHASE.PLAYING or StageAnimationKey(G.state) ~= clock.key then
+        if clock.ticker then clock.ticker:Cancel() end
+        self._animClock = nil
+        return 0
+    end
+    local now = GetTime and GetTime() or 0
+    local dt = math.max(0, now - clock.lastAt)
+    clock.lastAt = now
+    if not G:IsCombatPaused() then clock.elapsed = clock.elapsed + dt end
+    return clock.elapsed
+end
+
+function UI:GetStageAnimationElapsed(st)
+    local key = StageAnimationKey(st)
+    local clock = self._animClock
+    if not clock or clock.key ~= key then
+        if clock and clock.ticker then clock.ticker:Cancel() end
+        local now = GetTime and GetTime() or 0
+        clock = { key = key, elapsed = 0, lastAt = now }
+        self._animClock = clock
+        -- Sample combat pauses even while the Table stage is hidden.
+        clock.ticker = FG:NewTicker(0.05, function() self:UpdateStageAnimationClock() end)
+        self._animStartTime = { [key] = now }
+        self._finishedBattleSession, self._finishedRaceSession = nil, nil
+        self._loadedBattleSession, self._loadedRaceSession = nil, nil
+    end
+    return self:UpdateStageAnimationClock()
+end
+
 function UI:BeginAnimation(game)
     local st = FG.Games.state
     if st.phase ~= FG.PHASE.PLAYING or st.game ~= game then return false end
@@ -6958,41 +7122,64 @@ end
 
 function UI:PlayBattleAnimation(battle)
     local T = FG.Theme
-    if not battle or not battle.steps then return end
+    local G = FG.Games
+    local st = G.state
+    if st.phase ~= FG.PHASE.PLAYING or st.game ~= FG.GAMES.BATTLE or not battle or not battle.steps or #battle.steps == 0 then return end
+    local elapsed = self:GetStageAnimationElapsed(st)
+    if self._finishedBattleSession == st.sessionId then return end
+    if not self:IsTableStageVisible(self.stageBattle) then return end
+    if self._stageSessionId ~= st.sessionId then return end
     if not self:BeginAnimation(FG.GAMES.BATTLE) then return end
     if self.battleAnimTicker and self.battleAnimTicker.Cancel then
         self.battleAnimTicker:Cancel()
         self.battleAnimTicker = nil
     end
     self._battleRunId = (self._battleRunId or 0) + 1
-    self._battlePendingStart = true
     local runId = self._battleRunId
     self:ResetBattleFX()
 
-    local m = FG.Games:GetBattleMatchup(battle.matchupId)
+    local m = G:GetBattleMatchup(battle.matchupId)
     local steps = battle.steps
-    if self.stageBattle then self.stageBattle:Show() end
-    self._loadedBattleSession = FG.Games.state and FG.Games.state.sessionId or 0
-    self:LoadBattleModels(battle.matchupId)
+    local tableId, sid = st.tableId, st.sessionId
+    if self._loadedBattleSession ~= sid and self:LoadBattleModels(battle.matchupId) then
+        self._loadedBattleSession = sid
+    end
 
-    self:RenderBattleFrame(battle.matchupId, 100, 100, T:Hex("gold") .. m.f1.name .. " vs " .. m.f2.name .. " — Champions square off!|r", nil, "", "", "READY", true)
+    local opening, exchange, fxStep = 0.55, 1.75, 0.03
+    local function GetAbility(step)
+        local fighter = step.attacker == 2 and m.f2 or m.f1
+        local abilities = fighter.abilities or {}
+        return abilities[step.ab or 1] or abilities[1] or {
+            name = "Strike", icon = fighter.icon, kind = "MELEE", anim = ANIM_ATTACK, color = T.C.gold, verb = "strikes",
+        }
+    end
+    local function ImpactTick(ability)
+        return ability.kind == "PROJECTILE" and 22 or (ability.kind == "BURST" and 16 or 14)
+    end
 
-    local idx = 0
+    local sinceOpen = elapsed - opening
+    local idx = math.floor(math.max(0, sinceOpen) / exchange)
+    if idx >= #steps then
+        self._finishedBattleSession = sid
+        self:RenderBattleResult(battle, battle.matchupId)
+        return
+    end
+    local offset = sinceOpen - idx * exchange
+    if offset >= ImpactTick(GetAbility(steps[idx + 1])) * fxStep then
+        idx = idx + 1
+    end
+
     local prevHP = { 100, 100 }
+    if idx > 0 then
+        prevHP = { steps[idx].hp1, steps[idx].hp2 }
+        self:RenderBattleFrame(battle.matchupId, prevHP[1], prevHP[2], nil, nil, "", "", "ROUND " .. idx .. "/" .. #steps, true)
+    else
+        self:RenderBattleFrame(battle.matchupId, 100, 100, T:Hex("gold") .. m.f1.name .. " vs " .. m.f2.name .. " — Champions square off!|r", nil, "", "", "READY", true)
+    end
 
     local function RunNextExchange()
-        if self._battleRunId ~= runId then
-            if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
-            self.battleAnimTicker = nil
-            return
-        end
         idx = idx + 1
         local step = steps[idx]
-        if not step then
-            if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
-            self.battleAnimTicker = nil
-            return
-        end
 
         self:ResetBattleFX()
 
@@ -7003,10 +7190,7 @@ function UI:PlayBattleAnimation(battle)
         local def = (atkSide == 1) and m.f2 or m.f1
         local atkBox = (atkSide == 1) and self.battleBox1 or self.battleBox2
         local defBox = (atkSide == 1) and self.battleBox2 or self.battleBox1
-        local abilities = atk.abilities or {}
-        local ab = abilities[step.ab or 1] or abilities[1] or {
-            name = "Strike", icon = atk.icon, kind = "MELEE", anim = ANIM_ATTACK, color = T.C.gold, verb = "strikes",
-        }
+        local ab = GetAbility(step)
         local abCol = ab.color or T.C.gold
         local isCrit = (step.crit == 1)
         local isParry = (step.dmg == 0)
@@ -7078,7 +7262,7 @@ function UI:PlayBattleAnimation(battle)
 
         -- Slower, dramatic sub-frame animation (0.03s x 50 ticks = 1.50s inside 1.75s exchange!)
         local launchTick = (ab.kind == "PROJECTILE") and 6 or 4
-        local impactTick = (ab.kind == "PROJECTILE") and 22 or ((ab.kind == "BURST") and 16 or 14)
+        local impactTick = ImpactTick(ab)
         local totalTicks = 50
         local tick = 0
         local impacted = false
@@ -7152,15 +7336,15 @@ function UI:PlayBattleAnimation(battle)
                 if loseBox and loseBox.model then
                     self:TriggerModelAnim(loseBox, ANIM_DEATH)
                 end
-                self._finishedBattleSession = FG.Games.state and FG.Games.state.sessionId or 0
+                self._finishedBattleSession = sid
                 if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
                 self.battleAnimTicker = nil
             end
         end
 
         local fxTicker
-        fxTicker = FG:NewTicker(0.03, function()
-            if self._battleRunId ~= runId then
+        fxTicker = FG:NewTicker(fxStep, function()
+            if self._battleRunId ~= runId or not StageRoundPlaying(tableId, sid, FG.GAMES.BATTLE) then
                 if fxTicker and fxTicker.Cancel then fxTicker:Cancel() end
                 if self._battleFxTicker == fxTicker then self._battleFxTicker = nil end
                 return
@@ -7339,31 +7523,26 @@ function UI:PlayBattleAnimation(battle)
         self._battleFxTicker = fxTicker
     end
 
-    -- Brief 0.55s opening face-off beat, then 1.75s per exchange (pauses cleanly on combat!)
-    FG.Games:SchedulePausableAfter("battle_open", 0.55, function()
-        self._battlePendingStart = false
+    local function TickExchanges()
         if self._battleRunId ~= runId then return end
-        local startedFirst = false
-        if not (FG.Games and FG.Games:IsCombatPaused()) then
+        if not StageRoundPlaying(tableId, sid, FG.GAMES.BATTLE) then
+            if self.battleAnimTicker then self.battleAnimTicker:Cancel() end
+            self.battleAnimTicker = nil
+            return
+        end
+        if G:IsCombatPaused() or self:GetStageAnimationElapsed(st) < opening + idx * exchange then return end
+        if idx < #steps then
             RunNextExchange()
-            startedFirst = true
+        elseif not self._battleFxTicker then
+            -- A reopened stage can already be past the last hit.
+            if self.battleAnimTicker then self.battleAnimTicker:Cancel() end
+            self.battleAnimTicker = nil
+            self._finishedBattleSession = sid
+            self:RenderBattleResult(battle, battle.matchupId)
         end
-        if not startedFirst or #steps > 1 then
-            self.battleAnimTicker = FG:NewTicker(1.75, function()
-                if self._battleRunId ~= runId then
-                    if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
-                    self.battleAnimTicker = nil
-                    return
-                end
-                if FG.Games and FG.Games:IsCombatPaused() then return end
-                RunNextExchange()
-                if idx >= #steps then
-                    if self.battleAnimTicker and self.battleAnimTicker.Cancel then self.battleAnimTicker:Cancel() end
-                    self.battleAnimTicker = nil
-                end
-            end)
-        end
-    end)
+    end
+    self.battleAnimTicker = FG:NewTicker(0.05, TickExchanges)
+    TickExchanges()
 end
 
 ---------------------------------------------------------------------
@@ -7392,15 +7571,15 @@ function UI:Refresh()
         self.modePill:SetText(string.format("%s · %d/%d", gtype, synced, total))
     end
 
+    local showSimPlr = (FG.simMode and FG.simAsPlayer and hasSession) and true or false
     if self.simPlayerBar then
-        local showSimPlr = (FG.simMode and FG.simAsPlayer and hasSession) and true or false
         self.simPlayerBar:SetShown(showSimPlr)
         if showSimPlr then
             local st = G.state
             local canDeal = (st.phase == FG.PHASE.LOBBY and G:CanStartRound()) or (st.phase == FG.PHASE.PAYOUT)
             self.simPlayerBar.dealBtn:SetEnabledState(canDeal and true or false)
             self.simPlayerBar.dealBtn:SetLabel(st.phase == FG.PHASE.PAYOUT and "Bot: Next" or "Bot: Force")
-            self.simPlayerBar.lobbyBtn:SetEnabledState(st.phase ~= FG.PHASE.LOBBY)
+            self.simPlayerBar.lobbyBtn:SetEnabledState(st.phase == FG.PHASE.PAYOUT)
             self.simPlayerBar.stakeBtn:SetEnabledState(st.phase == FG.PHASE.LOBBY or st.phase == FG.PHASE.PAYOUT)
         end
     end
@@ -7455,7 +7634,7 @@ function UI:Refresh()
     local showBank = hasSession and (self.activeMainView == "BANK")
     local showDrawer = showTable and self:IsRosterDrawerOpen()
     local wantsMeter = showTable and G.state.game == FG.GAMES.TUG and G.state.phase ~= FG.PHASE.LOBBY and not self._tugMeterDismissed
-    self._meterFits = T:FitTableDocks(self.frame, showDrawer, wantsMeter)
+    self._meterFits = T:FitTableDocks(self.frame, showDrawer, wantsMeter, showSimPlr)
 
     -- Strictly SetShown (NEVER hide & re-show already visible panels so 3D models stay alive!)
     self.soloPanel:SetShown(not inGroup)
@@ -7465,7 +7644,17 @@ function UI:Refresh()
     self.stageCard:SetShown(showTable)
     self.actionBar:SetShown(showTable)
     self.rosterCard:SetShown(showDrawer)
-    if not showTable and self.tugMeter then self.tugMeter:Hide() end
+    if not showTable then
+        self:SetTugKeyboardActive(false)
+        self:StopAllStageAnimations(true)
+        if self.tugMeter then self.tugMeter:Hide() end
+        if self.pokerRaisePopover then self.pokerRaisePopover:Hide() end
+        if self.railPickPopover then self.railPickPopover:Hide() end
+        if self.buyInPopover then self.buyInPopover:Hide() end
+    elseif self.pokerRaisePopover and self.pokerRaisePopover:IsShown() then
+        local ctx = self.pokerRaisePopover._ctx
+        if not ctx or not self:IsPokerActionCurrent(ctx.sessionId, ctx.turnSeq) then self.pokerRaisePopover:Hide() end
+    end
     self.bankView:SetShown(showBank)
 
     if not inGroup then return end
@@ -7503,6 +7692,12 @@ function UI:RefreshStage(st)
     local isBattle = (not isLobby and st.game == FG.GAMES.BATTLE)
     local isRace = (not isLobby and st.game == FG.GAMES.RACE)
     local isTug = (not isLobby and st.game == FG.GAMES.TUG)
+    local stageKey = table.concat({ st.tableId, st.sessionId, st.game, isLobby and "lobby" or "round" }, ":")
+    if self._stageKey and self._stageKey ~= stageKey then
+        self:StopAllStageAnimations(true)
+    end
+    self._stageKey = stageKey
+    self._stageSessionId = st.sessionId
 
     -- Surface themes on stageCard
     local useFelt = isBJ or isHoldem
@@ -7526,7 +7721,7 @@ function UI:RefreshStage(st)
     end
 
     -- Stage active-turn emerald glow (unless celebration is currently pulsing)
-    local isMyTurn = (st.phase == FG.PHASE.PLAYING and G:IsMyTurn())
+    local isMyTurn = (st.phase == FG.PHASE.PLAYING and not st.paused and G:IsMyTurn())
     if not self.epicAnimTicker then
         self.stageCard._border:SetColor(isMyTurn and T.C.emerald or T.C.line2)
         self.stageCard._glow:SetShown(isMyTurn, true)
@@ -7552,29 +7747,6 @@ function UI:RefreshStage(st)
             if not isTug then self._tugMeterDismissed = false end
         end
     end
-    if not isDice and self.diceAnimTicker then
-        if self.diceAnimTicker.Cancel then self.diceAnimTicker:Cancel() end
-        self.diceAnimTicker = nil
-    end
-    if not isBattle and (self.battleAnimTicker or self._battleFxTicker or self._battlePendingStart) then
-        self._battlePendingStart = false
-        self._battleRunId = (self._battleRunId or 0) + 1
-        if self.battleAnimTicker and self.battleAnimTicker.Cancel then
-            self.battleAnimTicker:Cancel()
-            self.battleAnimTicker = nil
-        end
-        self:ResetBattleFX()
-    end
-    if not isRace and (self.raceAnimTicker or self._racePendingStart or self.raceSparkleTicker) then
-        self._racePendingStart = false
-        self._raceRunId = (self._raceRunId or 0) + 1
-        if self.raceAnimTicker and self.raceAnimTicker.Cancel then
-            self.raceAnimTicker:Cancel()
-            self.raceAnimTicker = nil
-        end
-        self:StopRaceWinnerSparkles()
-    end
-
     if isLobby then
         self:RefreshStageLobby(st)
     elseif isBJ then
@@ -7718,7 +7890,8 @@ function UI:RefreshStageLobby(st)
         end
 
         if not isMeRail then
-            local focused = self.raceNameInput and self.raceNameInput.box and self.raceNameInput.box.HasFocus and self.raceNameInput.box:HasFocus()
+            local eb = self.raceNameInput and self.raceNameInput:GetEditBox()
+            local focused = eb and eb.HasFocus and eb:HasFocus()
             if not focused and self.raceNameInput and self.raceNameInput:GetText() ~= myMountName then
                 self.raceNameInput:SetText(myMountName)
             end
@@ -8070,8 +8243,9 @@ function UI:RefreshStageBlackjack(st)
             plate.nameTxt:SetText(FG:ShortName(pl.name))
 
             if isMyPick then
-                plate.tagChip:SetTone(st.phase == FG.PHASE.PAYOUT and (pl.net or 0) > 0 and "solidGold" or "emerald")
-                plate.tagChip:SetText(st.phase == FG.PHASE.PAYOUT and (pl.net or 0) > 0 and "YOU WON!" or "YOUR BET")
+                local won = PlayerWonPayout(st, me)
+                plate.tagChip:SetTone(won and "solidGold" or "emerald")
+                plate.tagChip:SetText(won and "YOU WON!" or "YOUR BET")
                 plate.tagChip:Show()
             elseif isMyNext then
                 plate.tagChip:SetTone("azure")
@@ -8278,7 +8452,7 @@ function UI:RefreshStageHoldem(st)
 
             local isTurn = (st.phase == FG.PHASE.PLAYING and curTurn ~= nil and curTurn.name == op.name)
             local isFold = (op.status == "FOLD")
-            local showFace = (st.phase == FG.PHASE.PAYOUT and not isFold)
+            local showFace = FG:IsMe(op.name) or (st.phase == FG.PHASE.PAYOUT and not isFold and op.revealHand == true)
             self:RenderPlayingCard(seat.cards[1], showFace and (op.cards and op.cards[1]) or "??")
             self:RenderPlayingCard(seat.cards[2], showFace and (op.cards and op.cards[2]) or "??")
 
@@ -8292,7 +8466,7 @@ function UI:RefreshStageHoldem(st)
                 seat.statusChip:SetTone("neutral"); seat.statusChip:SetText("FOLDED"); seat.statusChip:SetPulse(false)
             elseif isTurn then
                 seat.statusChip:SetTone("azure"); seat.statusChip:SetText("THINKING"); seat.statusChip:SetPulse(true)
-            elseif st.phase == FG.PHASE.PAYOUT and (op.net or 0) > 0 then
+            elseif PlayerWonPayout(st, op) then
                 seat.statusChip:SetTone("emerald"); seat.statusChip:SetText("WINNER"); seat.statusChip:SetPulse(false)
             else
                 seat.statusChip:SetTone("neutral")
@@ -8301,7 +8475,7 @@ function UI:RefreshStageHoldem(st)
             end
 
             seat:SetAlpha(isFold and 0.48 or 1.0)
-            local winPayout = (st.phase == FG.PHASE.PAYOUT and (op.net or 0) > 0)
+            local winPayout = PlayerWonPayout(st, op)
             seat._border:SetColor(winPayout and T.C.emerald or (isTurn and T.C.azure or { 1, 1, 1, 0.08 }))
             seat._glow:SetShown(isTurn, false)
             seat:Show()
@@ -8352,7 +8526,7 @@ function UI:RefreshStageHoldem(st)
             hp.eyebrow:SetText(string.upper(FG:ShortName(hero.name)) .. "'S HAND")
         end
         local hCards = hero.cards or {}
-        local canSee = isMe or (st.phase == FG.PHASE.PAYOUT and hero.status ~= "FOLD")
+        local canSee = isMe or (st.phase == FG.PHASE.PAYOUT and hero.status ~= "FOLD" and hero.revealHand == true)
         self:RenderPlayingCard(hp.cards[1], canSee and hCards[1] or "??")
         self:RenderPlayingCard(hp.cards[2], canSee and hCards[2] or "??")
 
@@ -8373,7 +8547,7 @@ function UI:RefreshStageHoldem(st)
             or (" · In pot: " .. FG:FormatMoneyPlain(hero.bet or 0))
         hp.subTxt:SetText(T:Hex("gold") .. "Stack " .. FG:FormatMoneyPlain(hero.bankCopper or 0) .. "|r" .. T:Hex("text2") .. betInfo .. "|r")
         local heroTurn = (st.phase == FG.PHASE.PLAYING and G:IsMyTurn() and isMe)
-        local heroWin = (st.phase == FG.PHASE.PAYOUT and (hero.net or 0) > 0)
+        local heroWin = PlayerWonPayout(st, hero)
         hp._border:SetColor((heroTurn or heroWin) and T.C.emerald or { 1, 1, 1, 0.12 })
         hp._glow:SetShown(heroTurn, true)
         hp.winChip:SetShown(heroWin)
@@ -8398,7 +8572,7 @@ function UI:RefreshStageDice(st)
     self.dicePotStat:SetValue(FG:FormatMoneyUI(st.potCopper or 0, false, 13), T.C.goldText)
 
     -- Prominent "YOUR TURN TO ROLL!" Alert Banner + Ready-Check Chime & Chat Ping (once per turn!)
-    local myRollTurn = (st.phase == FG.PHASE.PLAYING and G:IsMyTurn())
+    local myRollTurn = (st.phase == FG.PHASE.PLAYING and not st.paused and G:IsMyTurn())
     if self.diceYourTurnBanner then
         self.diceYourTurnBanner:SetShown(myRollTurn)
         if myRollTurn then
@@ -8407,19 +8581,19 @@ function UI:RefreshStageDice(st)
             self.diceRollBox._border:SetColor(T.C.emerald)
             self.diceRollBox._glow:SetColor(T.C.emerald, 0.40)
             self.diceRollBox._glow:Show(true)
-            local alertKey = tostring(st.sessionId or 0) .. ":" .. tostring(maxR) .. ":" .. tostring(st.turnIndex or 0)
+            local alertKey = tostring(st.sessionId or 0) .. ":" .. tostring(maxR) .. ":" .. tostring(st.turnSeq or 0)
             if self._lastRollTurnAlertKey ~= alertKey then
                 self._lastRollTurnAlertKey = alertKey
-                if PlaySound then pcall(PlaySound, 8960, "Master") end -- Classic Ready-Check chime!
+                FG:PlaySound("START")
                 FG:Print(FG.COLORS.GREEN .. "YOUR TURN TO ROLL!|r Click " .. FG.COLORS.GOLD .. "Roll 1-" .. maxR .. "|r or type " .. FG.COLORS.BLUE .. "/roll " .. maxR .. "|r!")
             end
         else
             self.diceYourTurnBanner._glow:Hide()
-            if not self.diceAnimTicker then
+            if st.paused or not self.diceAnimTicker then
                 local lr = self._lastDiceRoll
                 local isOne = (isDR and lr and lr.sessionId == st.sessionId and lr.roll == 1)
                 self.diceRollBox._border:SetColor(isOne and T.C.crimson or T.C.line2)
-                if not isOne then self.diceRollBox._glow:Hide() end
+                if st.paused or not isOne then self.diceRollBox._glow:Hide() end
             end
         end
     end
@@ -8427,7 +8601,7 @@ function UI:RefreshStageDice(st)
     if not self.diceAnimTicker then
         -- Show the active turn roller's 3D character model stepping up to the table (or latest roller!)
         local curRoller = nil
-        if st.phase == FG.PHASE.PLAYING then
+        if st.phase == FG.PHASE.PLAYING and not st.paused then
             local ct = G:GetCurrentTurnPlayer()
             if ct then
                 curRoller = ct.name
@@ -8448,7 +8622,8 @@ function UI:RefreshStageDice(st)
             if self.diceRollerNameTxt then
                 local cr, cg, cb = FG:GetClassColorRGB(curRoller)
                 self.diceRollerNameTxt:SetTextColor(cr, cg, cb, 1)
-                if st.phase == FG.PHASE.PLAYING and ((isDR and G:GetCurrentTurnPlayer() and G:GetCurrentTurnPlayer().name == curRoller) or (not isDR and FG:IsMe(curRoller) and myRollTurn)) then
+                if st.phase == FG.PHASE.PLAYING and not st.paused
+                    and ((isDR and G:GetCurrentTurnPlayer() and G:GetCurrentTurnPlayer().name == curRoller) or (not isDR and FG:IsMe(curRoller) and myRollTurn)) then
                     self.diceRollerNameTxt:SetText(FG:IsMe(curRoller) and "YOU — Your Turn!" or (FG:FirstName(curRoller) .. " (Up Next)"))
                 else
                     self.diceRollerNameTxt:SetText(FG:IsMe(curRoller) and "YOU" or FG:ShortName(curRoller))
@@ -8482,7 +8657,7 @@ function UI:RefreshStageDice(st)
             table.insert(chips, { "LAST: " .. FG:ShortName(st.deathrollLast.player) .. " (" .. st.deathrollLast.roll .. ")", "neutral" })
         end
         local cur = G:GetCurrentTurnPlayer()
-        if st.phase == FG.PHASE.PLAYING and cur then
+        if st.phase == FG.PHASE.PLAYING and not st.paused and cur then
             local meTurn = FG:IsMe(cur.name)
             table.insert(chips, { "UP NEXT: " .. (meTurn and "YOU" or FG:ShortName(cur.name)), meTurn and "emerald" or "azure" })
         end
@@ -8552,19 +8727,29 @@ function UI:RefreshStageSlots(st)
     end
 end
 
+function UI:RenderBattleResult(battle, matchupId)
+    local last = battle.steps[#battle.steps]
+    local m = FG.Games:GetBattleMatchup(matchupId)
+    local winner = battle.winnerSide == 2 and m.f2 or m.f1
+    self:RenderBattleFrame(matchupId, last.hp1, last.hp2, FG.Theme:Hex("emerald") .. winner.name
+        .. " wins the duel!|r", battle.winnerSide, "", "", "FINAL", true)
+end
+
 function UI:RefreshStageBattle(st)
-    if self.battleAnimTicker then return end
+    if st.phase == FG.PHASE.PAYOUT and (self.battleAnimTicker or self._battleFxTicker) then
+        self:StopAllStageAnimations(false)
+    end
+    if not self:IsTableStageVisible(self.stageBattle) then return end
     local b = st.battle
+    if st.phase == FG.PHASE.PLAYING then self:PlayBattleAnimation(b) end
+    if self.battleAnimTicker or self._battleFxTicker then return end
     local mid = (b and b.matchupId) or st.battleMatchup or 1
     if self._loadedBattleSession ~= st.sessionId then
         local ok = self:LoadBattleModels(mid)
         if ok then self._loadedBattleSession = st.sessionId end
     end
     if b and b.steps and #b.steps > 0 and (st.phase == FG.PHASE.PAYOUT or self._finishedBattleSession == st.sessionId) then
-        local last = b.steps[#b.steps]
-        local m = FG.Games:GetBattleMatchup(mid)
-        local wf = (b.winnerSide == 2) and m.f2 or m.f1
-        self:RenderBattleFrame(mid, last.hp1, last.hp2, FG.Theme:Hex("emerald") .. wf.name .. " wins the duel!|r", b.winnerSide, "", "", "FINAL", true)
+        self:RenderBattleResult(b, mid)
     else
         self:RenderBattleFrame(mid, 100, 100, "Champions entering the arena...", nil, "", "", "DUEL", true)
     end
@@ -8697,7 +8882,7 @@ function UI:LayoutRaceTrack(players, progressList, isRunning, winnerIdx, eventTe
             local mx = startX + math.floor((pct / 100) * spanX)
             local isWin = (winnerIdx == i)
             local isMe = FG:IsMe(p.name)
-            local isMyBet = (isMeRail and me.backTarget == p.name)
+            local isMyBet = (isMeRail and me.status ~= "NEXT" and me.backTarget == p.name)
 
             lane.band:ClearAllPoints()
             lane.band:SetPoint("TOPLEFT", self.raceTrack, "TOPLEFT", 1, topY)
@@ -8813,6 +8998,8 @@ function UI:LoadRaceModels(players, animId)
                 idleAnim = animId or ANIM_STAND,
             }, math.pi / 2, lane.fallbackIcon)
             if not ok then allOk = false end
+        else
+            allOk = false
         end
     end
     return allOk
@@ -8822,7 +9009,14 @@ function UI:PlayRaceAnimation(race)
     local T = FG.Theme
     local G = FG.Games
     local st = G.state
-    if not race or not race.racers or not st or not st.players then return end
+    if st.phase ~= FG.PHASE.PLAYING or st.game ~= FG.GAMES.RACE or not race or not race.racers then return end
+    local elapsed = self:GetStageAnimationElapsed(st)
+    if self._finishedRaceSession == st.sessionId then return end
+    if not self:IsTableStageVisible(self.stageRace) then return end
+    if self._stageSessionId ~= st.sessionId then return end
+    local players = G:GetSeatPlayers(false)
+    local count = math.min(#self.raceLanes, #players)
+    if count < 1 then return end
     if not self:BeginAnimation(FG.GAMES.RACE) then return end
     if self.raceAnimTicker and self.raceAnimTicker.Cancel then
         self.raceAnimTicker:Cancel()
@@ -8831,36 +9025,111 @@ function UI:PlayRaceAnimation(race)
     self:StopRaceWinnerSparkles()
 
     self._raceRunId = (self._raceRunId or 0) + 1
-    self._racePendingStart = true
     local runId = self._raceRunId
-    local players = G:GetSeatPlayers(false)
-    local count = math.min(#self.raceLanes, #players)
-    if count < 1 then return end
-    local totalTicks = race.totalTicks or 12
-    local zeroProg = {}
-    for i = 1, count do zeroProg[i] = 0 end
-
-    if self.stageRace then self.stageRace:Show() end
-    self._loadedRaceSession = st.sessionId or 0
-    self:LayoutRaceTrack(players, zeroProg, false, nil, nil)
-    self:LoadRaceModels(players, ANIM_STAND)
-    if self.raceAnnouncerTxt then
-        self.raceAnnouncerTxt:SetText(T:Hex("gold") .. "Mounts at the gate — READY... SET...|r")
-    end
+    local tableId, sid = st.tableId, st.sessionId
+    local totalTicks = math.max(1, race.totalTicks or 12)
+    local subPerTick = 20 -- 20 x 0.03s = 0.60s per synced race tick!
+    local totalFrames = totalTicks * subPerTick
+    local frame = 0
+    local lastAnnTick = 0
+    local activeEvTexts = {}
 
     local surgeTags = { "TURBO!", "NITRO!", "SPRINT!" }
     local stumbleTags = { "TRIPPED!", "ATE GRASS!", "LAGGED!" }
 
-    G:SchedulePausableAfter("race_open", 0.70, function()
-        self._racePendingStart = false
-        if self._raceRunId ~= runId then return end
+    local function RenderFrame(announce)
+        local curTick = math.min(totalTicks, math.floor((frame - 1) / subPerTick) + 1)
+        local sub = ((frame - 1) % subPerTick + 1) / subPerTick
 
-        FG:PlaySound("START")
-        if self.raceAnnouncerTxt then
-            self.raceAnnouncerTxt:SetText(T:Hex("emerald") .. "AND THEY'RE OFF!!|r")
+        -- Interpolate every mount smoothly between previous tick & current tick!
+        local prog = {}
+        local leaderIdx, leaderVal = 1, -1
+        for i = 1, count do
+            local r = race.racers[i]
+            local pth = r and r.path or {}
+            local p0 = (curTick > 1) and (pth[curTick - 1] or 0) or 0
+            local p1 = pth[curTick] or p0
+            local val = p0 + (p1 - p0) * sub
+            prog[i] = val
+            if val > leaderVal then leaderVal = val; leaderIdx = i end
         end
 
-        -- Switch every racing 3D mount into full galloping run animation!
+        -- Trigger surge/stumble popups & live announcer once per tick boundary
+        if curTick ~= lastAnnTick then
+            lastAnnTick = curTick
+            activeEvTexts = {}
+            local surgeWho, stumbleWho = nil, nil
+            for i = 1, count do
+                local r = race.racers[i]
+                local ev = r and r.events and r.events[curTick] or 0
+                if ev == 1 then
+                    activeEvTexts[i] = T:Hex("gold") .. surgeTags[((curTick + i) % #surgeTags) + 1] .. "|r"
+                    if not surgeWho then surgeWho = i end
+                elseif ev == 2 then
+                    activeEvTexts[i] = T:Hex("amber") .. stumbleTags[((curTick + i) % #stumbleTags) + 1] .. "|r"
+                    if not stumbleWho then stumbleWho = i end
+                end
+            end
+            if announce and surgeWho then
+                FG:PlaySound("RACE_SURGE")
+                local sp = players[surgeWho]
+                local smt = G:GetRaceMount(sp.mountId)
+                local slc = G:GetRaceLaneColor(surgeWho)
+                local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
+                if self.raceAnnouncerTxt then
+                    self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) hits a %sTURBO SURGE!|r", slc.hex, smName, FG:ShortName(sp.name), T:Hex("gold")))
+                end
+            elseif announce and stumbleWho then
+                FG:PlaySound("RACE_STUMBLE")
+                local sp = players[stumbleWho]
+                local smt = G:GetRaceMount(sp.mountId)
+                local slc = G:GetRaceLaneColor(stumbleWho)
+                local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
+                if self.raceAnnouncerTxt then
+                    self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) %sstumbled on the track!|r", slc.hex, smName, FG:ShortName(sp.name), T:Hex("amber")))
+                end
+            else
+                local lp = players[leaderIdx]
+                if lp and self.raceAnnouncerTxt then
+                    local lmt = G:GetRaceMount(lp.mountId)
+                    local llc = G:GetRaceLaneColor(leaderIdx)
+                    local lmName = (lp.mountName and lp.mountName ~= "") and lp.mountName or lmt.name
+                    self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) leads the pack!", llc.hex, lmName, FG:ShortName(lp.name)))
+                end
+            end
+        end
+
+        local isDone = (frame >= totalFrames)
+        local winIdx = isDone and (race.winnerIdx or leaderIdx) or nil
+        if isDone then
+            activeEvTexts = {}
+            activeEvTexts[winIdx] = T:Hex("gold") .. "1ST PLACE!|r"
+            for i = 1, count do
+                local lane = self.raceLanes[i]
+                if lane and lane.model and lane.model.SetAnimation then
+                    lane.model._fgIdleAnim = ANIM_STAND
+                    lane.model:SetAnimation((i == winIdx) and ANIM_CHEER or ANIM_STAND)
+                end
+            end
+            local wp = players[winIdx]
+            if wp and self.raceAnnouncerTxt then
+                local wmt = G:GetRaceMount(wp.mountId)
+                local wlc = G:GetRaceLaneColor(winIdx)
+                local wmName = (wp.mountName and wp.mountName ~= "") and wp.mountName or wmt.name
+                self.raceAnnouncerTxt:SetText(string.format("%sPHOTO FINISH!|r %s\"%s\"|r (%s) wins the Mount Derby!", T:Hex("emerald"), wlc.hex, wmName, FG:ShortName(wp.name)))
+            end
+            self._finishedRaceSession = sid
+            if self.raceAnimTicker and self.raceAnimTicker.Cancel then self.raceAnimTicker:Cancel() end
+            self.raceAnimTicker = nil
+        end
+
+        self:LayoutRaceTrack(players, prog, not isDone, winIdx, activeEvTexts)
+    end
+
+    local function OpenRace()
+        if self._raceRunId ~= runId then return end
+        self._racePendingStart = false
+        if not StageRoundPlaying(tableId, sid, FG.GAMES.RACE) then return end
         for i = 1, count do
             local lane = self.raceLanes[i]
             if lane and lane.model and lane.model.SetAnimation then
@@ -8868,113 +9137,55 @@ function UI:PlayRaceAnimation(race)
                 lane.model:SetAnimation(ANIM_RUN)
             end
         end
-
-        local subPerTick = 20 -- 20 x 0.03s = 0.60s per synced race tick!
-        local totalFrames = totalTicks * subPerTick
-        local frame = 0
-        local lastAnnTick = 0
-        local activeEvTexts = {}
-
-        self.raceAnimTicker = FG:NewTicker(0.03, function()
-            if self._raceRunId ~= runId then
-                if self.raceAnimTicker and self.raceAnimTicker.Cancel then self.raceAnimTicker:Cancel() end
-                self.raceAnimTicker = nil
+        if elapsed >= 0.70 then
+            frame = math.min(totalFrames, math.floor((elapsed - 0.70) / 0.03) + 1)
+            RenderFrame(false)
+            if frame >= totalFrames then return end
+        else
+            FG:PlaySound("START")
+            if self.raceAnnouncerTxt then
+                self.raceAnnouncerTxt:SetText(T:Hex("emerald") .. "AND THEY'RE OFF!!|r")
+            end
+        end
+        local ticker
+        ticker = FG:NewTicker(0.03, function()
+            if self._raceRunId ~= runId or not StageRoundPlaying(tableId, sid, FG.GAMES.RACE) then
+                ticker:Cancel()
+                if self.raceAnimTicker == ticker then self.raceAnimTicker = nil end
                 return
             end
-            if FG.Games and FG.Games:IsCombatPaused() then return end
+            if G:IsCombatPaused() then return end
             frame = frame + 1
-
-            local curTick = math.min(totalTicks, math.floor((frame - 1) / subPerTick) + 1)
-            local sub = ((frame - 1) % subPerTick + 1) / subPerTick
-
-            -- Interpolate every mount smoothly between previous tick & current tick!
-            local prog = {}
-            local leaderIdx, leaderVal = 1, -1
-            for i = 1, count do
-                local r = race.racers[i]
-                local pth = r and r.path or {}
-                local p0 = (curTick > 1) and (pth[curTick - 1] or 0) or 0
-                local p1 = pth[curTick] or p0
-                local val = p0 + (p1 - p0) * sub
-                prog[i] = val
-                if val > leaderVal then leaderVal = val; leaderIdx = i end
-            end
-
-            -- Trigger surge/stumble popups & live announcer once per tick boundary
-            if curTick ~= lastAnnTick then
-                lastAnnTick = curTick
-                activeEvTexts = {}
-                local surgeWho, stumbleWho = nil, nil
-                for i = 1, count do
-                    local r = race.racers[i]
-                    local ev = r and r.events and r.events[curTick] or 0
-                    if ev == 1 then
-                        activeEvTexts[i] = T:Hex("gold") .. surgeTags[((curTick + i) % #surgeTags) + 1] .. "|r"
-                        if not surgeWho then surgeWho = i end
-                    elseif ev == 2 then
-                        activeEvTexts[i] = T:Hex("amber") .. stumbleTags[((curTick + i) % #stumbleTags) + 1] .. "|r"
-                        if not stumbleWho then stumbleWho = i end
-                    end
-                end
-                if surgeWho then
-                    FG:PlaySound("RACE_SURGE")
-                    local sp = players[surgeWho]
-                    local smt = G:GetRaceMount(sp.mountId)
-                    local slc = G:GetRaceLaneColor(surgeWho)
-                    local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
-                    if self.raceAnnouncerTxt then
-                        self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) hits a %sTURBO SURGE!|r", slc.hex, smName, FG:ShortName(sp.name), T:Hex("gold")))
-                    end
-                elseif stumbleWho then
-                    FG:PlaySound("RACE_STUMBLE")
-                    local sp = players[stumbleWho]
-                    local smt = G:GetRaceMount(sp.mountId)
-                    local slc = G:GetRaceLaneColor(stumbleWho)
-                    local smName = (sp.mountName and sp.mountName ~= "") and sp.mountName or smt.name
-                    if self.raceAnnouncerTxt then
-                        self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) %sstumbled on the track!|r", slc.hex, smName, FG:ShortName(sp.name), T:Hex("amber")))
-                    end
-                else
-                    local lp = players[leaderIdx]
-                    if lp and self.raceAnnouncerTxt then
-                        local lmt = G:GetRaceMount(lp.mountId)
-                        local llc = G:GetRaceLaneColor(leaderIdx)
-                        local lmName = (lp.mountName and lp.mountName ~= "") and lp.mountName or lmt.name
-                        self.raceAnnouncerTxt:SetText(string.format("%s%s|r (%s) leads the pack!", llc.hex, lmName, FG:ShortName(lp.name)))
-                    end
-                end
-            end
-
-            local isDone = (frame >= totalFrames)
-            local winIdx = isDone and (race.winnerIdx or leaderIdx) or nil
-            if isDone then
-                activeEvTexts = {}
-                activeEvTexts[winIdx] = T:Hex("gold") .. "1ST PLACE!|r"
-                for i = 1, count do
-                    local lane = self.raceLanes[i]
-                    if lane and lane.model and lane.model.SetAnimation then
-                        lane.model._fgIdleAnim = ANIM_STAND
-                        lane.model:SetAnimation((i == winIdx) and ANIM_CHEER or ANIM_STAND)
-                    end
-                end
-                local wp = players[winIdx]
-                if wp and self.raceAnnouncerTxt then
-                    local wmt = G:GetRaceMount(wp.mountId)
-                    local wlc = G:GetRaceLaneColor(winIdx)
-                    local wmName = (wp.mountName and wp.mountName ~= "") and wp.mountName or wmt.name
-                    self.raceAnnouncerTxt:SetText(string.format("%sPHOTO FINISH!|r %s\"%s\"|r (%s) wins the Mount Derby!", T:Hex("emerald"), wlc.hex, wmName, FG:ShortName(wp.name)))
-                end
-                self._finishedRaceSession = st.sessionId or 0
-                if self.raceAnimTicker and self.raceAnimTicker.Cancel then self.raceAnimTicker:Cancel() end
-                self.raceAnimTicker = nil
-            end
-
-            self:LayoutRaceTrack(players, prog, not isDone, winIdx, activeEvTexts)
+            RenderFrame(true)
         end)
-    end)
+        self.raceAnimTicker = ticker
+    end
+
+    if elapsed < 0.70 then
+        local zeroProg = {}
+        for i = 1, count do zeroProg[i] = 0 end
+        self:LayoutRaceTrack(players, zeroProg, false, nil, nil)
+        if self.raceAnnouncerTxt then
+            self.raceAnnouncerTxt:SetText(T:Hex("gold") .. "Mounts at the gate — READY... SET...|r")
+        end
+    end
+    if self._loadedRaceSession ~= sid and self:LoadRaceModels(players, ANIM_STAND) then
+        self._loadedRaceSession = sid
+    end
+    if elapsed >= 0.70 then
+        OpenRace()
+    else
+        self._racePendingStart = true
+        G:SchedulePausableAfter("race_open", 0.70 - elapsed, OpenRace)
+    end
 end
 
 function UI:RefreshStageRace(st)
+    if st.phase == FG.PHASE.PAYOUT and (self.raceAnimTicker or self._racePendingStart) then
+        self:StopAllStageAnimations(false)
+    end
+    if not self.stageRace:IsVisible() or not self:IsTableStageVisible(self.stageRace) then return end
+    if st.phase == FG.PHASE.PLAYING then self:PlayRaceAnimation(st.race) end
     if self.raceAnimTicker or self._racePendingStart then return end
     local G = FG.Games
     local rc = st.race
@@ -9013,17 +9224,35 @@ end
 ---------------------------------------------------------------------
 -- 3D Raid Tug of War: Model Renderer, Live Rope Physics & A/D Controls
 ---------------------------------------------------------------------
+function UI:IsTugKeyboardEligible()
+    local G = FG.Games
+    if not self:IsTableStageVisible(self.stageTug) or not G or G:IsCombatPaused()
+        or (InCombatLockdown and InCombatLockdown()) then return false end
+    local st = G.state
+    return st.game == FG.GAMES.TUG and st.phase == FG.PHASE.PLAYING and st.tug
+        and st.tug.phase == "PULLING" and G:GetMyPlayerEntry() ~= nil
+end
+
 function UI:SetTugKeyboardActive(active)
     local kf = self.tugKeyFrame
     if not kf then return end
-    local want = active and true or false
-    if self._tugKbActive == want then return end
-    self._tugKbActive = want
-    if kf.EnableKeyboard then
-        pcall(kf.EnableKeyboard, kf, want)
+    local locked = InCombatLockdown and InCombatLockdown()
+    local want = active and not locked and true or false
+    if not want then kf:Hide() end
+    if locked then
+        self._tugKeyboardResetPending = true
+        return
     end
-    if kf.SetPropagateKeyboardInput and not (InCombatLockdown and InCombatLockdown()) then
-        pcall(kf.SetPropagateKeyboardInput, kf, true)
+    if self._tugKbActive == want and not self._tugKeyboardResetPending then return end
+    local keyboardOK = kf.EnableKeyboard and pcall(kf.EnableKeyboard, kf, want)
+    if keyboardOK then self._tugKbActive = want end
+    local propagationOK = not kf.SetPropagateKeyboardInput
+    if kf.SetPropagateKeyboardInput then
+        propagationOK = pcall(kf.SetPropagateKeyboardInput, kf, true)
+    end
+    self._tugKeyboardResetPending = not (keyboardOK and propagationOK)
+    if want and not self._tugKeyboardResetPending then
+        kf:Show()
     end
 end
 
@@ -9222,7 +9451,7 @@ end
 function UI:OnTugTick(tug)
     local G = FG.Games
     if not G or not G.state or G.state.game ~= FG.GAMES.TUG then return end
-    if self.frame and self.frame:IsShown() then
+    if self:IsTableStageVisible(self.stageTug) then
         self:RefreshStageTug(G.state)
         self:RefreshTugMeter(G.state)
         self:RefreshActionBar(G.state)
@@ -9234,7 +9463,7 @@ end
 
 function UI:OnTugLocalPull(key, mySide, nextKey, totalPulls)
     local G = FG.Games
-    if not self.stageTug or not self.stageTug:IsShown() then return end
+    if not self:IsTableStageVisible(self.stageTug) then return end
     self:UpdateTugKeyVisuals(nextKey, true)
     local rate = G and G:GetMyTugPullRate() or 0
     if self.tugDeckSub then
@@ -9257,7 +9486,7 @@ end
 function UI:RefreshStageTug(st)
     local T = FG.Theme
     local G = FG.Games
-    if not self.stageTug then return end
+    if not self:IsTableStageVisible(self.stageTug) then return end
 
     local tg = st.tug or { phase = "COUNTDOWN", countdown = 3, ropePos = 0, p1 = 0, p2 = 0, elapsed = 0, maxTime = 20, winnerSide = 0 }
     local t1, t2 = G:GetTugTeams(false)
@@ -9336,8 +9565,7 @@ function UI:RefreshStageTug(st)
     end
 
     -- Enable keyboard A/D capture ONLY while YOU are actively pulling (never while combat-paused!)
-    local kbOn = (isPulling and not st.paused and me ~= nil and self.frame and self.frame:IsShown() and not (InCombatLockdown and InCombatLockdown())) and true or false
-    self:SetTugKeyboardActive(kbOn)
+    self:SetTugKeyboardActive(self:IsTugKeyboardEligible())
 
     if self.tugKeyA and self.tugKeyD then
         self.tugKeyA:SetShown(not isDone)

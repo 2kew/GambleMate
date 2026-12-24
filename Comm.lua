@@ -282,13 +282,18 @@ end
 -- Throttled Send Queue (Prevents Classic/Forever Addon Throttle Drops)
 ---------------------------------------------------------------------
 function Comm:EnqueuePackets(packets, msgType)
-    -- Only an untouched non-terminal snapshot can be superseded. All its
-    -- chunks share a marker so a partially sent message always finishes.
+    -- Preserve a partially sent or required snapshot. An untouched payout may
+    -- be superseded by a newer payout from the same table and round.
     if msgType == "STATE" then
+        local incoming = packets[1] and packets[1].snapshot
         local kept = {}
         for _, item in ipairs(self._sendQueue) do
             local group = item.snapshot
-            if not group or group.started or group.terminal or group.required then table.insert(kept, item) end
+            local samePayout = group and incoming and incoming.terminal and incoming.sessionId
+                and group.tableId == incoming.tableId and group.sessionId == incoming.sessionId
+            if not group or group.started or group.required or (group.terminal and not samePayout) then
+                table.insert(kept, item)
+            end
         end
         self._sendQueue = kept
     elseif msgType == "HAND" then
@@ -353,6 +358,11 @@ function Comm:DrainQueue()
     end
 end
 
+function Comm:GetMaxPayloadBytes()
+    -- Leave room for the message type and separator.
+    return MAX_CHUNKS * MAX_CHUNK_PAYLOAD - 10
+end
+
 function Comm:BuildPackets(msgType, payload, channel, target)
     payload = tostring(payload or "")
     local fullBody = msgType .. "|" .. payload
@@ -385,8 +395,8 @@ function Comm:BuildPackets(msgType, payload, channel, target)
         end
     end
     if msgType == "STATE" then
-        local phase = payload:match("^[^:]*:[^:]*:[^:]*:[^:]*:[^:]*:([^:|]+)")
-        local snapshot = { terminal = phase == FG.PHASE.PAYOUT }
+        local tableId, sessionId, phase = payload:match("^([^:]*):([^:]*):[^:]*:[^:]*:[^:]*:([^:|]+)")
+        local snapshot = { tableId = tableId, phase = phase, sessionId = sessionId, terminal = phase == FG.PHASE.PAYOUT }
         for _, packet in ipairs(packets) do packet.snapshot = snapshot end
     end
     return packets
@@ -464,17 +474,12 @@ function Comm:OnAddonMessage(text, channel, sender)
             tostring(channel), tostring(sender), tostring(normSender), string.sub(tostring(text), 1, 36)))
     end
 
-    -- WHISPER requires sender to be in current Party/Raid; PARTY/RAID/INSTANCE_CHAT/GUILD are already server-verified by WoW!
+    -- Group messages can be delivered after their sender leaves the roster.
     if isWhisper then
         if not FG:IsMe(normSender) and not FG:IsPlayerInGroup(normSender) then
             return
         end
     end
-    if not isGuild then
-        -- Silently update lastSeen (only fires PEERS_UPDATED if brand new peer!)
-        self:MarkPeerSynced(normSender, nil, false)
-    end
-
     local kind = string.sub(text, 1, 2)
     if kind == "S|" then
         self:DispatchBody(normSender, string.sub(text, 3), channel)
@@ -529,6 +534,12 @@ function Comm:DispatchBody(sender, body, channel)
     end
     if channel == "GUILD" and not ALLOWED_GUILD_TYPES[msgType] then
         return
+    end
+
+    if channel ~= "GUILD" then
+        if not FG.simMode and msgType ~= "PING" and msgType ~= "PONG"
+            and not FG:IsPlayerInGroup(sender) and not FG:IsMe(sender) then return end
+        self:MarkPeerSynced(sender, nil, false)
     end
 
     local handler = self._handlers[msgType]

@@ -15,7 +15,7 @@ function Stats:Init()
     self.scrollOffset = 0
     self.resetConfirm = false
     self._confirmClearName = nil
-    self.inspectedProfile = nil -- nil = Your own Summary; table = clicked Guildmate's Summary!
+    self.inspectedMemberName = nil
 
     self:BuildFrame()
 
@@ -34,14 +34,15 @@ end
 function Stats:Toggle()
     if not self.frame then return end
     if self.frame:IsShown() then
-        self.frame:Hide()
+        self:Hide()
     else
-        self.frame:Show()
-        self:Refresh()
+        self:Show()
     end
 end
 
 function Stats:Show()
+    if FG:IsHideOnCombat() and FG:IsAnyMemberInCombat() then return end
+    if FG.UI_Main then FG.UI_Main._combatHidStats = false end
     if self.frame then
         self.frame:Show()
         self:Refresh()
@@ -49,6 +50,7 @@ function Stats:Show()
 end
 
 function Stats:Hide()
+    if FG.UI_Main then FG.UI_Main._combatHidStats = false end
     if self.frame then
         self.frame:Hide()
     end
@@ -112,7 +114,7 @@ function Stats:BuildFrame()
     simChip:Hide()
     self.simChip = simChip
 
-    local closeBtn = T:CloseButton(hdr, function() f:Hide() end)
+    local closeBtn = T:CloseButton(hdr, function() self:Hide() end)
     closeBtn:SetPoint("RIGHT", hdr, "RIGHT", -10, 0)
 
     local netStat = T:Stat(hdr, "LIFETIME NET", "RIGHT", T.F.h2)
@@ -142,7 +144,7 @@ function Stats:BuildFrame()
         tb:SetScript("OnClick", function()
             FG:PlaySound("CLICK")
             if td.id == "SUMMARY" then
-                self.inspectedProfile = nil -- Clicking Summary tab directly always returns to YOUR Summary
+                self.inspectedMemberName = nil
             elseif td.id == "GUILD" and FG.Ledger then
                 FG.Ledger:RequestGuildSync(true)
             end
@@ -243,7 +245,7 @@ function Stats:BuildHostTab(parent)
         for i = 1, #accts do
             local a = accts[i]
             if (a.bankBal or 0) > 0 then
-                FG.Trade:OpenTradeWithPlayer(a.name, "CASHOUT", a.bankBal)
+                FG.Trade:OpenTradeWithPlayer(a.name, "HOST_CASHOUT", a.bankBal)
                 return
             end
         end
@@ -452,7 +454,7 @@ function Stats:BuildSummaryTab(parent)
     backMeBtn:SetPoint("RIGHT", profBar, "RIGHT", -6, 0)
     backMeBtn:SetScript("OnClick", function()
         FG:PlaySound("CLICK")
-        self.inspectedProfile = nil
+        self.inspectedMemberName = nil
         self:Refresh()
     end)
     backMeBtn:Hide()
@@ -770,7 +772,11 @@ end
 
 function Stats:InspectGuildMember(profile)
     if not profile then return end
-    self.inspectedProfile = (FG:IsMe(profile.name)) and nil or profile
+    if FG:IsMe(profile.name) then
+        self.inspectedMemberName = nil
+    else
+        self.inspectedMemberName = FG:NormalizeName(profile.name)
+    end
     self.activeTab = "SUMMARY"
     self:Refresh()
 end
@@ -942,9 +948,10 @@ function Stats:RefreshHostTab()
     local G = FG.Games
     local entries = self:GetHostLedgerEntries()
     local liab = FG.Ledger and FG.Ledger:GetTotalBankLiability() or 0
-    local liquidity = FG.Games:IsAuthority() and FG.Games:GetHostLiquidityStatus()
+    local liquidity = G and G:IsAuthority() and G:GetHostLiquidityStatus()
     if liquidity then liab = liquidity.obligations end
-    local freeGold = liquidity and liquidity.freeGold or ((GetMoney and GetMoney()) or 0) - liab
+    local freeGold = liquidity and liquidity.freeGold
+        or (G and G.GetHostBankrollCopper and G:GetHostBankrollCopper() or ((GetMoney and GetMoney()) or 0)) - liab
 
     local owedCount, reqCount = 0, 0
     for i = 1, #entries do
@@ -1053,17 +1060,18 @@ function Stats:RefreshHostTab()
                 row.cashBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
                 row.cashBtn:SetScript("OnClick", function()
                     FG:PlaySound("COIN")
-                    FG.Trade:OpenTradeWithPlayer(pName, "CASHOUT", bankBal)
+                    FG.Trade:OpenTradeWithPlayer(pName, "HOST_CASHOUT", bankBal)
                 end)
                 row.cashBtn:Show()
 
                 row.depBtn:ClearAllPoints()
                 row.depBtn:SetPoint("RIGHT", row.cashBtn, "LEFT", -4, 0)
                 row.depBtn:SetScript("OnClick", function()
+                    if not G:IsHost() then return end
                     FG:PlaySound("CLICK")
                     FG.Trade:OpenTradeWithPlayer(pName, "DEPOSIT", defBet)
                 end)
-                row.depBtn:Show()
+                row.depBtn:SetShown(G and G:IsHost())
             elseif bankBal < 0 then
                 row.balTxt:SetText(FG:FormatMoneyUI(bankBal, true, 12))
                 row.statusChip:SetTone("crimson")
@@ -1075,7 +1083,7 @@ function Stats:RefreshHostTab()
                 row.cashBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
                 row.cashBtn:SetScript("OnClick", function()
                     FG:PlaySound("CLICK")
-                    FG.Trade:OpenTradeWithPlayer(pName, "DEPOSIT", math.abs(bankBal))
+                    FG.Trade:OpenTradeWithPlayer(pName, "HOST_COLLECT", math.abs(bankBal))
                 end)
                 row.cashBtn:Show()
             elseif owed ~= 0 then
@@ -1382,8 +1390,18 @@ end
 
 function Stats:RefreshSummaryTab()
     local T = FG.Theme
-    local prof = self.inspectedProfile or (FG.Ledger and FG.Ledger:BuildMyGuildProfile())
-    local isViewingOther = (self.inspectedProfile ~= nil)
+    local prof
+    if FG.Ledger and self.inspectedMemberName then
+        for _, member in ipairs(FG.Ledger:GetSortedGuildLeaderboard()) do
+            if member.name == self.inspectedMemberName then
+                prof = member
+                break
+            end
+        end
+        if not prof then self.inspectedMemberName = nil end
+    end
+    local isViewingOther = prof ~= nil
+    if not prof and FG.Ledger then prof = FG.Ledger:BuildMyGuildProfile() end
 
     if self.summaryProfileBar then
         if isViewingOther then
