@@ -770,7 +770,7 @@ function UI:BuildSetupPanel(parent)
         -- Icon frame
         local icBox = CreateFrame("Frame", nil, card)
         icBox:SetSize(icSz, icSz)
-        icBox:SetPoint("LEFT", card, "LEFT", isRow1 and 10 or 12, 0)
+        icBox:SetPoint("LEFT", card, "LEFT", 12, 0)
         icBox:EnableMouse(false)
         T:Fill(icBox, T.C.inset, "BACKGROUND", -4, 1)
         T:Border(icBox, { 1, 1, 1, 0.14 }, 1, 1)
@@ -1047,9 +1047,9 @@ function UI:RefreshIdleGroupRoster()
 
             local owed = FG.Ledger and FG.Ledger:GetOwedBalance(m.fullName) or 0
             if owed > 0 then
-                row.balTxt:SetText(T:Hex("emerald") .. "Owes you |r" .. FG:FormatMoneyUI(owed, false, 11))
+                T:SetMoneyText(row.balTxt, T:Hex("emerald") .. "Owes you |r" .. FG:FormatMoneyUI(owed, false, 11))
             elseif owed < 0 then
-                row.balTxt:SetText(T:Hex("crimson") .. "You owe |r" .. FG:FormatMoneyUI(math.abs(owed), false, 11))
+                T:SetMoneyText(row.balTxt, T:Hex("crimson") .. "You owe |r" .. FG:FormatMoneyUI(math.abs(owed), false, 11))
             else
                 row.balTxt:SetText(T:Hex("muted") .. "Even|r")
             end
@@ -1118,10 +1118,13 @@ function UI:BuildContextStrip(parent)
     -- Stat blocks
     bar.statBet = T:Stat(bar, "BUY-IN", "LEFT")
     bar.statBet:SetWidth(76)
+    bar.statBet:EnableMouse(true)
+    T:AttachTooltip(bar.statBet, "Buy-in", function() return FG:FormatMoneyPlain(FG.Games.state.betCopper or 0) .. " per round" end)
     bar.statBet:SetPoint("LEFT", bar, "LEFT", 268, 0)
 
     local changeBetBtn = T:Button(bar, "pill", "XS", "Edit", { width = 38, height = 18 })
     changeBetBtn:SetPoint("TOPRIGHT", bar.statBet, "TOPRIGHT", 0, 4)
+    changeBetBtn:SetFrameLevel(bar.statBet:GetFrameLevel() + 2) -- above the tooltip area
     changeBetBtn:SetTooltip("Change Table Buy-In", "Raise or lower the buy-in between rounds. Alerts all players so they can opt in, top up, or cash out.", "ANCHOR_BOTTOM")
     changeBetBtn:Hide()
     bar.changeBetBtn = changeBetBtn
@@ -1244,7 +1247,7 @@ function UI:BuildContextStrip(parent)
     end)
 
     bar.statPot = T:Stat(bar, "POT", "LEFT")
-    bar.statPot:SetWidth(76)
+    bar.statPot:SetWidth(80)
     bar.statPot:SetPoint("LEFT", bar, "LEFT", 350, 0)
 
     bar.statPlayers = T:Stat(bar, "PLAYERS", "LEFT")
@@ -2178,7 +2181,7 @@ function UI:RefreshBetBoard(st)
                 sc.statusTxt:ClearAllPoints()
                 sc.statusTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -21)
                 sc.statusTxt:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -8, -21)
-                sc.statusTxt:SetText(statusLine)
+                T:SetMoneyText(sc.statusTxt, statusLine)
                 sc.backersTxt:ClearAllPoints()
                 sc.backersTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -34)
                 sc.backersTxt:SetPoint("BOTTOMRIGHT", sc, "BOTTOMRIGHT", -8, 3)
@@ -2188,7 +2191,7 @@ function UI:RefreshBetBoard(st)
                 sc.statusTxt:ClearAllPoints()
                 sc.statusTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -24)
                 sc.statusTxt:SetPoint("TOPRIGHT", sc, "TOPRIGHT", -8, -24)
-                sc.statusTxt:SetText(statusLine)
+                T:SetMoneyText(sc.statusTxt, statusLine)
                 sc.backersTxt:ClearAllPoints()
                 sc.backersTxt:SetPoint("TOPLEFT", sc, "TOPLEFT", 8, -41)
                 sc.backersTxt:SetPoint("BOTTOMRIGHT", sc, "BOTTOMRIGHT", -8, 6)
@@ -5243,7 +5246,7 @@ function UI:RefreshActionBar(st)
                 end
                 table.insert(btns, {
                     label = votedCont and "Locked In" or ("Lock Bet (" .. FG:FormatMoneyPlain(entryNeed) .. ")"),
-                    variant = "primary", width = 118, enabled = not votedCont,
+                    variant = "primary", enabled = not votedCont,
                     ttTitle = "Lock In Bet", ttBody = "Confirm you are betting " .. FG:FormatMoneyPlain(entryNeed) .. " on this round.",
                     onClick = function() FG:PlaySound("START"); G:SendNextRoundVote("CONT") end,
                 })
@@ -5309,7 +5312,7 @@ function UI:RefreshActionBar(st)
                 })
                 table.insert(btns, {
                     label = (toCall > 0) and ("Call " .. FG:FormatMoneyPlain(math.min(toCall, math.max(0, avail)))) or "Check",
-                    variant = "secondary", width = 104,
+                    variant = "secondary", width = toCall == 0 and 104 or nil,
                     enabled = toCall == 0 or (avail > 0 and (not isHost or toCall <= avail)),
                     onClick = function()
                         if self.pokerRaisePopover then self.pokerRaisePopover:Hide() end
@@ -5727,11 +5730,11 @@ function UI:RefreshSessionRoster(st)
                 row.stackTxt:SetText(T:Hex("gold") .. roleTag .. "|r")
             elseif stack >= entryNeed then
                 local sCol = isMeRow and T:Hex("gold") or T:Hex("text")
-                row.stackTxt:SetText(sCol .. FG:FormatMoneyPlain(stack) .. "|r")
+                T:SetMoneyText(row.stackTxt, sCol .. FG:FormatMoneyPlain(stack) .. "|r")
             elseif stack > 0 then
-                row.stackTxt:SetText(T:Hex("amber") .. FG:FormatMoneyPlain(stack) .. "|r")
+                T:SetMoneyText(row.stackTxt, T:Hex("amber") .. FG:FormatMoneyPlain(stack) .. "|r")
             elseif stack < 0 then
-                row.stackTxt:SetText(T:Hex("crimson") .. FG:FormatMoneyPlain(stack, true) .. "|r")
+                T:SetMoneyText(row.stackTxt, T:Hex("crimson") .. FG:FormatMoneyPlain(stack, true) .. "|r")
             else
                 row.stackTxt:SetText(T:Hex("muted") .. "—|r")
             end
@@ -5808,7 +5811,7 @@ function UI:RefreshSessionRoster(st)
                     row.depBtn:SetPoint("RIGHT", row, "RIGHT", -6, 0)
                 end
             else
-                row.gameTxt:SetText(statusStr)
+                T:SetMoneyText(row.gameTxt, statusStr)
                 row.gameTxt:Show()
             end
 
@@ -6055,7 +6058,7 @@ function UI:RefreshBankView(st)
                 local r, g, b = FG:GetClassColorRGB(ac.name)
                 row.nameTxt:SetTextColor(r, g, b, 1)
                 row.nameTxt:SetText(FG:ShortName(ac.name))
-                row.balTxt:SetText(FG:FormatMoneyUI(ac.balance, ac.balance < 0, 12))
+                T:SetMoneyText(row.balTxt, FG:FormatMoneyUI(ac.balance, ac.balance < 0, 12))
 
                 if isReq then
                     row.statusChip:SetTone("gold")
@@ -6113,7 +6116,7 @@ function UI:RefreshBankView(st)
         if need == 0 then
             self.bankKpi3:SetData("Funded", "Ready for next round", T.C.emeraldText, T.C.emerald)
         else
-            self.bankKpi3:SetData("Need " .. FG:FormatMoneyPlain(need), "Deposit to play", T.C.amberText, T.C.amber)
+            self.bankKpi3:SetData("Deposit needed", FG:FormatMoneyPlain(need), T.C.amberText, T.C.amber)
         end
 
         self.bankAcctCard.eyebrow:SetText("HOST ESCROW")
@@ -6125,7 +6128,7 @@ function UI:RefreshBankView(st)
                 row:SetTone("you")
                 row.nameTxt:SetTextColor(T.C.azureText[1], T.C.azureText[2], T.C.azureText[3], 1)
                 row.nameTxt:SetText(FG:ShortName(st.host) .. " (Host)")
-                row.balTxt:SetText(FG:FormatMoneyUI(myBal, false, 12))
+                T:SetMoneyText(row.balTxt, FG:FormatMoneyUI(myBal, false, 12))
                 row.statusChip:SetTone(myBal >= betNeed and "emerald" or "amber")
                 row.statusChip:SetText(myBal >= betNeed and "FUNDED" or "TOP UP")
                 row.statusChip:SetPulse(false)
@@ -6195,7 +6198,7 @@ function UI:RefreshBankView(st)
             row.typeChip:SetText(tKey)
             local who = (j.counterparty and j.counterparty ~= "") and FG:ShortName(j.counterparty) or "-"
             row.whoTxt:SetText(who)
-            row.amtTxt:SetText(FG:FormatMoneyUI(j.copper or 0, true, 11))
+            T:SetMoneyText(row.amtTxt, FG:FormatMoneyUI(j.copper or 0, true, 11))
             row.noteTxt:SetText(j.note or "")
             row._tooltipTitle = tKey .. " · " .. who
             row._tooltipBody = (j.note or "") .. " (" .. FG:FormatMoneyPlain(j.copper or 0, true) .. ")"
@@ -6793,6 +6796,15 @@ function UI:TriggerRoundSettledCelebration(st)
     end
 end
 
+-- A display ID can be accepted without having a model on this client, so trust
+-- only the load event or an actual model file (display ID on older clients).
+local function IsModelLoaded(mdl)
+    if mdl._fgLoaded then return true end
+    local getter = mdl.GetModelFileID or mdl.GetDisplayInfo
+    if not getter then return true end
+    return (tonumber(getter(mdl)) or 0) ~= 0
+end
+
 -- 3D Battle Model Loading (Visibility-Guarded + Permanent OnModelLoaded + Safe Fallback)
 function UI:ApplyChampionModel(mdl, fighter, facingRad, fallbackIcon)
     if not mdl or not fighter then return false end
@@ -6804,6 +6816,7 @@ function UI:ApplyChampionModel(mdl, fighter, facingRad, fallbackIcon)
 
     if mdl.SetKeepModelOnHide then pcall(mdl.SetKeepModelOnHide, mdl, true) end
     if mdl.ClearModel then mdl:ClearModel() end
+    mdl._fgLoaded = false
 
     local function ApplyCameraAndPose(targetMdl)
         local m = targetMdl or mdl
@@ -6825,6 +6838,7 @@ function UI:ApplyChampionModel(mdl, fighter, facingRad, fallbackIcon)
 
     if mdl.SetScript then
         pcall(mdl.SetScript, mdl, "OnModelLoaded", function(selfMdl)
+            selfMdl._fgLoaded = true
             if selfMdl._fgApplyPose then selfMdl._fgApplyPose(selfMdl) end
             if fallbackIcon then fallbackIcon:Hide() end
         end)
@@ -6846,21 +6860,16 @@ function UI:ApplyChampionModel(mdl, fighter, facingRad, fallbackIcon)
     FG:After(0.35, function()
         if not mdl or mdl._fgRequestedDisplayId ~= reqId then return end
         if mdl.IsVisible and not mdl:IsVisible() then return end
-        local loadedId = mdl.GetDisplayInfo and mdl:GetDisplayInfo() or nil
-        if loadedId and loadedId > 0 then
+        if IsModelLoaded(mdl) then
             if fallbackIcon then fallbackIcon:Hide() end
-        elseif loadedId == 0 then
-            if mdl.SetDisplayInfo then mdl:SetDisplayInfo(reqId) end
-            ApplyCameraAndPose(mdl)
-            FG:After(0.45, function()
-                if not mdl or mdl._fgRequestedDisplayId ~= reqId then return end
-                local secondId = mdl.GetDisplayInfo and mdl:GetDisplayInfo() or 0
-                if fallbackIcon then fallbackIcon:SetShown(secondId == 0) end
-            end)
-        else
-            -- Client without GetDisplayInfo: hide fallback after set
-            if fallbackIcon then fallbackIcon:Hide() end
+            return
         end
+        if mdl.SetDisplayInfo then mdl:SetDisplayInfo(reqId) end
+        ApplyCameraAndPose(mdl)
+        FG:After(0.45, function()
+            if not mdl or mdl._fgRequestedDisplayId ~= reqId then return end
+            if fallbackIcon and IsModelLoaded(mdl) then fallbackIcon:Hide() end
+        end)
     end)
     return true
 end
@@ -9263,6 +9272,9 @@ function UI:ApplyTugPlayerModel(mdl, fullName, facingRad, animId)
 
     if mdl.SetKeepModelOnHide then pcall(mdl.SetKeepModelOnHide, mdl, true) end
     if mdl.ClearModel then mdl:ClearModel() end
+    mdl._fgLoaded = false
+    mdl._fgLoadSeq = (mdl._fgLoadSeq or 0) + 1
+    local loadSeq = mdl._fgLoadSeq
 
     local function ApplyPose(m)
         if not m then return end
@@ -9278,6 +9290,7 @@ function UI:ApplyTugPlayerModel(mdl, fullName, facingRad, animId)
     mdl._fgApplyPose = ApplyPose
     if mdl.SetScript then
         pcall(mdl.SetScript, mdl, "OnModelLoaded", function(selfM)
+            selfM._fgLoaded = true
             if selfM._fgApplyPose then selfM._fgApplyPose(selfM) end
             if fb then fb:Hide() end
         end)
@@ -9308,6 +9321,22 @@ function UI:ApplyTugPlayerModel(mdl, fullName, facingRad, animId)
         fb:SetTexture(fallbackMeta.icon)
         fb:Hide()
     end
+
+    -- Units can fail to load (out of range, phased, restricted identity). Show the
+    -- icon first, so a slow load is not replaced, then try the hero model once.
+    -- OnModelLoaded hides the icon again.
+    local function StillMissing()
+        return mdl._fgLoadSeq == loadSeq and (not mdl.IsVisible or mdl:IsVisible()) and not IsModelLoaded(mdl)
+    end
+    FG:After(0.50, function()
+        if not StillMissing() then return end
+        if fb then fb:Show() end
+        FG:After(2.50, function()
+            if not StillMissing() then return end
+            if mdl.SetDisplayInfo then mdl:SetDisplayInfo(fallbackMeta.displayId) end
+            ApplyPose(mdl)
+        end)
+    end)
     return true
 end
 
@@ -9650,7 +9679,7 @@ function UI:BuildTugMeter(parent)
     local ic = hdr:CreateTexture(nil, "ARTWORK")
     ic:SetSize(16, 16)
     ic:SetPoint("LEFT", hdr, "LEFT", 8, 0)
-    ic:SetTexture("Interface\\Icons\\INV_Misc_Rope_01")
+    ic:SetTexture("Interface\\Icons\\INV_Misc_Net_01")
     ic:SetTexCoord(0.08, 0.92, 0.08, 0.92)
 
     local ttl = hdr:CreateFontString(nil, "OVERLAY")

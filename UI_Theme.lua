@@ -8,7 +8,7 @@ local WHITE8X8 = "Interface\\Buttons\\WHITE8X8"
 local MASK_CIRCLE = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
 
 ---------------------------------------------------------------------
--- Feature Detection (WoW Classic 1.15 / Forever 16001 Safe)
+-- Feature Detection (one codebase for Retail, Classic and Forever clients)
 ---------------------------------------------------------------------
 local function ProbeCapabilities()
     local f = CreateFrame("Frame")
@@ -198,6 +198,25 @@ T.F = {
     label   = MakeFont("FG_FontLabel",     NARROW, 10, "",        T.C.muted, GameFontDisableSmall),
     num     = MakeFont("FG_FontNum",       NARROW, 13, "",        T.C.text,  GameFontHighlight),
 }
+
+---------------------------------------------------------------------
+-- Money text in fixed-width spots
+---------------------------------------------------------------------
+-- Retail amounts reach seven digits of gold. When the full amount does not fit,
+-- drop the copper, then the silver, instead of letting the text cut off digits.
+-- For display only. Never use it where the player commits to or must pay the amount.
+function T:SetMoneyText(fs, text)
+    fs:SetText(text)
+    local room = fs:GetWidth() or 0
+    if type(text) ~= "string" or room <= 0 then return end
+    local measure = fs.GetUnboundedStringWidth or fs.GetStringWidth
+    if (measure(fs) or 0) <= room then return end
+    local short = text:gsub("|t %d+|T[^|]-CopperIcon[^|]*|t", "|t"):gsub("(%d[gs]) %d+c%f[%W]", "%1")
+    if short ~= text then fs:SetText(short) end
+    if (measure(fs) or 0) <= room then return end
+    local gold = short:gsub("|t %d+|T[^|]-SilverIcon[^|]*|t", "|t"):gsub("(%dg) %d+s%f[%W]", "%1")
+    if gold ~= short then fs:SetText(gold) end
+end
 
 ---------------------------------------------------------------------
 -- Low-Level Primitives
@@ -842,7 +861,7 @@ function T:Button(parent, variant, sizeKey, text, opts)
     end)
 
     function btn:SetLabel(txt)
-        lbl:SetText(txt or "")
+        lbl:SetText(txt or "") -- never shorten: a button must show the exact amount it commits
         LayoutContent()
     end
     btn.SetText = btn.SetLabel
@@ -1103,7 +1122,7 @@ function T:Input(parent, w, h, opts)
     eb:SetFontObject(T.F.body)
     eb:SetTextColor(T.C.text[1], T.C.text[2], T.C.text[3], 1)
     eb:SetAutoFocus(false)
-    eb:SetMaxLetters(opts.maxLetters or 16)
+    eb:SetMaxLetters(opts.maxLetters or 24) -- fits "9999999g 99s 99c"
     eb:SetJustifyH("LEFT")
 
     local ph = wrap:CreateFontString(nil, "ARTWORK")
@@ -1404,7 +1423,7 @@ function T:Stat(parent, label, align, valFont)
 
     function f:SetLabel(s) eb:SetText(string.upper(s or "")) end
     function f:SetValue(s, c)
-        val:SetText(s or "")
+        T:SetMoneyText(val, s or "")
         if c then val:SetTextColor(c[1], c[2], c[3], c[4] or 1) end
     end
     f.label = eb
@@ -1452,13 +1471,13 @@ function T:KPI(parent, w, h, label, accentColor)
     sub:SetWordWrap(false)
 
     function card:SetData(valueText, subText, valColor, barColor)
-        val:SetText(valueText or "")
+        T:SetMoneyText(val, valueText or "")
         if valColor then
             val:SetTextColor(valColor[1], valColor[2], valColor[3], 1)
         else
             val:SetTextColor(T.C.text[1], T.C.text[2], T.C.text[3], 1)
         end
-        sub:SetText(subText or "")
+        T:SetMoneyText(sub, subText or "")
         if barColor then
             bar:SetVertexColor(barColor[1], barColor[2], barColor[3], 0.95)
             bar:Show()

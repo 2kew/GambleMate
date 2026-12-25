@@ -1002,7 +1002,7 @@ function Stats:RefreshHostTab()
                 row.typeChip:SetText(tKey)
                 local who = (j.counterparty and j.counterparty ~= "") and FG:ShortName(j.counterparty) or "-"
                 row.whoTxt:SetText(who)
-                row.amtTxt:SetText(FG:FormatMoneyUI(j.copper or 0, true, 11))
+                T:SetMoneyText(row.amtTxt, FG:FormatMoneyUI(j.copper or 0, true, 11))
                 row.noteTxt:SetText(j.note or "")
                 row._tooltipTitle = tKey .. " · " .. who
                 row._tooltipBody = (j.note or "") .. " (" .. FG:FormatMoneyPlain(j.copper or 0, true) .. ")"
@@ -1044,7 +1044,7 @@ function Stats:RefreshHostTab()
             row.clearBtn:Hide()
 
             if bankBal > 0 then
-                row.balTxt:SetText(FG:FormatMoneyUI(bankBal, false, 12))
+                T:SetMoneyText(row.balTxt, FG:FormatMoneyUI(bankBal, false, 12))
                 if e.cashReq then
                     row.statusChip:SetTone("gold")
                     row.statusChip:SetText("CASH-OUT")
@@ -1073,7 +1073,7 @@ function Stats:RefreshHostTab()
                 end)
                 row.depBtn:SetShown(G and G:IsHost())
             elseif bankBal < 0 then
-                row.balTxt:SetText(FG:FormatMoneyUI(bankBal, true, 12))
+                T:SetMoneyText(row.balTxt, FG:FormatMoneyUI(bankBal, true, 12))
                 row.statusChip:SetTone("crimson")
                 row.statusChip:SetText("IOU")
                 row.statusChip:SetPulse(false)
@@ -1087,7 +1087,7 @@ function Stats:RefreshHostTab()
                 end)
                 row.cashBtn:Show()
             elseif owed ~= 0 then
-                row.balTxt:SetText(FG:FormatMoneyUI(owed, true, 12))
+                T:SetMoneyText(row.balTxt, FG:FormatMoneyUI(owed, true, 12))
                 row.statusChip:SetTone(owed > 0 and "emerald" or "crimson")
                 row.statusChip:SetText(owed > 0 and "OWES YOU" or "YOU OWE")
                 row.statusChip:SetPulse(false)
@@ -1136,6 +1136,7 @@ function Stats:RefreshHostTab()
 end
 
 function Stats:RefreshHistoryTab()
+    local T = FG.Theme
     local db = FG:GetCharDB()
     local list = (db and db.history) or {}
     local total = #list
@@ -1166,7 +1167,7 @@ function Stats:RefreshHistoryTab()
             local rShort = (h.result and #h.result > 14) and (string.sub(h.result, 1, 13) .. "...") or (h.result or (net > 0 and "WIN" or (net < 0 and "LOSS" or "PUSH")))
             row.resChip:SetTone(rTone)
             row.resChip:SetText(rShort)
-            row.netTxt:SetText(FG:FormatMoneyUI(net, true, 11))
+            T:SetMoneyText(row.netTxt, FG:FormatMoneyUI(net, true, 11))
 
             row._tooltipTitle = (info.display or h.game or "Round") .. " · " .. tsStr
             row._tooltipBody = (h.opponent or "-") .. "\nResult: " .. (h.result or "-") .. " (" .. FG:FormatMoneyPlain(net, true) .. ")"
@@ -1369,7 +1370,7 @@ function Stats:RefreshGuildTab()
             local played = rec.played or ((rec.wins or 0) + (rec.losses or 0) + (rec.ties or 0))
             local wp = (played > 0) and math.floor(((rec.wins or 0) / played) * 100 + 0.5) or 0
             row.pctTxt:SetText(played > 0 and (wp .. "%") or "—")
-            row.netTxt:SetText(FG:FormatMoneyUI(rec.netCopper or 0, true, 11))
+            T:SetMoneyText(row.netTxt, FG:FormatMoneyUI(rec.netCopper or 0, true, 11))
 
             local targetProf = rec
             row._guildProfile = targetProf
@@ -1438,7 +1439,7 @@ function Stats:RefreshSummaryTab()
             row.barFill:SetWidth(math.max(1, math.floor(82 * (winPct / 100))))
             row.barFill:SetShown(played > 0 and winPct > 0)
             row.pctTxt:SetText(played > 0 and (winPct .. "%") or "—")
-            row.netTxt:SetText(FG:FormatMoneyUI(gs.netCopper or 0, true, 11))
+            T:SetMoneyText(row.netTxt, FG:FormatMoneyUI(gs.netCopper or 0, true, 11))
         end
     end
 

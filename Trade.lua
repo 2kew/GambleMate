@@ -1,7 +1,7 @@
 -- Gamble Mate v2.0: Explicit Trade Intents, Table Bank Reconciliation, & 1.60.1 Verified Auto-Fill
 -- Trade acceptance is always manual. Verify actual copper before recording a transfer.
 -- ignores item trades so ordinary raid trades never corrupt gambling balances.
-local _, FG = ...
+local ADDON_NAME, FG = ...
 
 local Trade = {}
 FG.Trade = Trade
@@ -37,8 +37,16 @@ local function SyncLobbyReservationState()
     end
 end
 
+-- Retail can return secret values, which raise an error when compared or joined.
+local function IsSecret(value)
+    return issecretvalue and issecretvalue(value) or false
+end
+
+-- The recipient label is no fallback: it hides or shortens the realm, so it
+-- can name a different player. An unknown partner is never recorded.
 local function GetTradePartnerFullName()
     local name, realm = UnitName("NPC")
+    if IsSecret(name) or IsSecret(realm) then return nil end
     if name and name ~= "" and name ~= UNKNOWNOBJECT then
         name = name:match("^%s*(.-)%s*$") or name
         if realm and realm ~= "" then
@@ -46,33 +54,41 @@ local function GetTradePartnerFullName()
         end
         return FG:NormalizeName(name)
     end
-    if TradeFrameRecipientNameText and TradeFrameRecipientNameText.GetText then
-        local txt = TradeFrameRecipientNameText:GetText()
-        if txt and txt ~= "" then
-            return FG:NormalizeName(txt)
-        end
-    end
     return nil
 end
 
-local function HasAnyTradedItems()
-    if GetTradePlayerItemInfo then
-        for i = 1, 7 do
-            local name = GetTradePlayerItemInfo(i)
-            if name then return true end
-        end
-    end
-    if GetTradeTargetItemInfo then
-        for i = 1, 7 do
-            local name = GetTradeTargetItemInfo(i)
-            if name then return true end
-        end
+-- An item the client has not cached yet has no name, so its icon or ID counts too.
+local function HasTradedItem(getInfo, idIndex)
+    if not getInfo then return false end
+    for i = 1, 7 do
+        local name, texture = getInfo(i)
+        local itemID = select(idIndex, getInfo(i))
+        if name or (texture and texture ~= "" and texture ~= 0) or (tonumber(itemID) or 0) > 0 then return true end
     end
     return false
 end
 
--- Safe 1.60.1-compatible money fill: wraps setters in pcall and verifies actual read-back!
-local function TrySetTradeCopper(copper)
+local function HasAnyTradedItems()
+    return HasTradedItem(GetTradePlayerItemInfo, 8) or HasTradedItem(GetTradeTargetItemInfo, 7)
+end
+
+-- A client that refuses the money call shows the player an error every time, so
+-- remember the refusal for this build. The game may allow a button click where
+-- it refuses the automatic fill, so the two are remembered separately.
+local function ClientBuild()
+    local version, build = nil, nil
+    if GetBuildInfo then version, build = GetBuildInfo() end
+    return tostring(version) .. "." .. tostring(build)
+end
+
+local function IsFillBlocked(clicked)
+    local build = ClientBuild()
+    return FG:GetSetting("tradeFillBlockedBuild") == build
+        or (not clicked and FG:GetSetting("tradeAutoFillBlockedBuild") == build)
+end
+
+-- Verify the read-back. It can lag, so PLAYER_TRADE_MONEY checks the amount again.
+local function TrySetTradeCopper(copper, clicked)
     copper = math.floor(tonumber(copper) or 0)
     if copper <= 0 then return false, "ZERO" end
 
@@ -82,14 +98,21 @@ local function TrySetTradeCopper(copper)
         return false, "NO_GOLD"
     end
 
-    if TradePlayerInputMoneyFrame and MoneyInputFrame_SetCopper then
-        pcall(MoneyInputFrame_SetCopper, TradePlayerInputMoneyFrame, copper)
+    if IsFillBlocked(clicked) then return false, "BLOCKED" end
+
+    -- Current clients forbid addons this frame. Touching it taints its fields,
+    -- which can then block the gold the player types by hand.
+    local input = TradePlayerInputMoneyFrame
+    if input and MoneyInputFrame_SetCopper and not (input.IsForbidden and input:IsForbidden()) then
+        pcall(MoneyInputFrame_SetCopper, input, copper)
     end
+    Trade._filling = clicked and "CLICK" or "AUTO"
     if SetTradeMoney then
         pcall(SetTradeMoney, copper)
     elseif C_TradeInfo and C_TradeInfo.SetTradeMoney then
         pcall(C_TradeInfo.SetTradeMoney, copper)
     end
+    Trade._filling = nil
 
     local actual = (GetPlayerTradeMoney and GetPlayerTradeMoney()) or 0
     return (actual == copper), (actual == copper) and "OK" or "RESTRICTED"
@@ -126,18 +149,26 @@ end
 function Trade:Init()
     self.frame = CreateFrame("Frame", "GambleMateTradeFrame")
     self.frame:RegisterEvent("TRADE_SHOW")
-    self.frame:RegisterEvent("TRADE_MONEY_CHANGED")
+    self.frame:RegisterEvent("TRADE_MONEY_CHANGED") -- the partner's gold
+    self.frame:RegisterEvent("PLAYER_TRADE_MONEY") -- the player's own gold
     self.frame:RegisterEvent("TRADE_PLAYER_ITEM_CHANGED")
     self.frame:RegisterEvent("TRADE_TARGET_ITEM_CHANGED")
     self.frame:RegisterEvent("TRADE_ACCEPT_UPDATE")
     self.frame:RegisterEvent("TRADE_CLOSED")
     self.frame:RegisterEvent("UI_INFO_MESSAGE")
+    self.frame:RegisterEvent("ADDON_ACTION_BLOCKED")
+    self.frame:RegisterEvent("ADDON_ACTION_FORBIDDEN")
 
     self.frame:SetScript("OnEvent", function(_, event, arg1, arg2)
         if event == "TRADE_SHOW" then
             self:OnTradeShow()
         elseif event == "TRADE_MONEY_CHANGED" or event == "TRADE_PLAYER_ITEM_CHANGED" or event == "TRADE_TARGET_ITEM_CHANGED" then
             self:SnapshotTradeMoney(event)
+        elseif event == "PLAYER_TRADE_MONEY" then
+            self:SnapshotTradeMoney(event)
+            self:RefreshFillBanner()
+        elseif event == "ADDON_ACTION_BLOCKED" or event == "ADDON_ACTION_FORBIDDEN" then
+            if arg1 == ADDON_NAME and self._filling then self:OnFillBlocked(self._filling == "CLICK") end
         elseif event == "TRADE_ACCEPT_UPDATE" then
             local s = self.active
             if not s or s.cancelled or s.ambiguous then return end
@@ -160,6 +191,7 @@ function Trade:Init()
             self:OnTradeClosed()
         elseif event == "UI_INFO_MESSAGE" then
             local msg = arg2 or arg1
+            if IsSecret(msg) then return end
             if msg == "Trade complete." or (msg and msg == ERR_TRADE_COMPLETE) then
                 self:OnTradeComplete()
             elseif msg == "Trade cancelled." or (msg and msg == ERR_TRADE_CANCELLED) then
@@ -244,7 +276,7 @@ function Trade:CreateTradeBanner()
             self:ConfirmBankTrade()
             return
         end
-        if self.active then self:FillTradeCopper(self.active) end
+        if self.active then self:FillTradeCopper(self.active, true) end
     end)
     banner.fillBtn = fillBtn
 
@@ -286,23 +318,24 @@ function Trade:ShowBannerCtx(ctx, status)
         return
     end
     local fillAmt = ctx.autoFillCopper or 0
+    local canFill = fillAmt > 0 and not IsFillBlocked(true)
     if status == "FILLED" then
         self.banner.statusTxt:SetTextColor(T.C.emeraldText[1], T.C.emeraldText[2], T.C.emeraldText[3], 1)
         self.banner.statusTxt:SetText("Gold filled — review, then click Trade")
         self.banner.fillBtn:SetVariant("ghost")
         self.banner.fillBtn:SetLabel("Refill")
-        self.banner.fillBtn:SetShown(fillAmt > 0)
+        self.banner.fillBtn:SetShown(canFill)
     elseif status == "MANUAL" then
         self.banner.statusTxt:SetTextColor(T.C.amberText[1], T.C.amberText[2], T.C.amberText[3], 1)
         self.banner.statusTxt:SetText("Enter " .. FG:FormatMoneyPlain(fillAmt) .. " in your gold box")
         self.banner.fillBtn:SetVariant("gold")
         self.banner.fillBtn:SetLabel("Try Fill")
-        self.banner.fillBtn:SetShown(fillAmt > 0)
+        self.banner.fillBtn:SetShown(canFill)
     elseif status == "PENDING" and fillAmt > 0 then
         self.banner.statusTxt:SetTextColor(T.C.text2[1], T.C.text2[2], T.C.text2[3], 1)
         self.banner.statusTxt:SetText("Filling " .. FG:FormatMoneyPlain(fillAmt) .. " — never auto-accepts")
         self.banner.fillBtn:SetVariant("gold")
-        self.banner.fillBtn:SetLabel("Fill " .. FG:FormatMoneyPlain(fillAmt))
+        self.banner.fillBtn:SetLabel("Fill")
         self.banner.fillBtn:SetShown(true)
     else
         self.banner.statusTxt:SetTextColor(T.C.muted[1], T.C.muted[2], T.C.muted[3], 1)
@@ -372,7 +405,25 @@ function Trade:AbortTradeFill(s)
     if reserved then SyncLobbyReservationState() end
 end
 
-function Trade:FillTradeCopper(s)
+function Trade:RefreshFillBanner()
+    local s = self.active
+    if s and s.confirmed and not s.ambiguous and (s.autoFillCopper or 0) > 0 then
+        self:ShowBannerCtx(s, s.myCopper == s.autoFillCopper and "FILLED" or "MANUAL")
+    end
+end
+
+function Trade:OnFillBlocked(clicked)
+    if IsFillBlocked(clicked) then return end
+    if InCombatLockdown and InCombatLockdown() then
+        FG:Print("The game blocked the gold fill during combat. Type the amount shown above the trade window.")
+        return -- It may work again after combat, so do not remember this refusal.
+    end
+    FG:SaveSetting(clicked and "tradeFillBlockedBuild" or "tradeAutoFillBlockedBuild", ClientBuild())
+    FG:Print(clicked and "This game version does not let addons enter trade gold. Type the amount shown above the trade window."
+        or "The game blocked the automatic gold fill. Type the amount shown above the trade window, or click Try Fill.")
+end
+
+function Trade:FillTradeCopper(s, clicked)
     if not s or s ~= self.active or s.cancelled or s.ambiguous or s.bothAccepted then return end
     local current = GetTradePartnerFullName()
     if not current or not FG:SamePlayer(current, s.partner) then s.wrongPartner = true end
@@ -390,7 +441,7 @@ function Trade:FillTradeCopper(s)
             return
         end
     end
-    local ok = TrySetTradeCopper(fillAmt)
+    local ok = TrySetTradeCopper(fillAmt, clicked)
     self:SnapshotTradeMoney()
     if self.active == s and s.confirmed then self:ShowBannerCtx(s, ok and "FILLED" or "MANUAL") end
 end
@@ -489,6 +540,8 @@ function Trade:SnapshotTradeMoney(event)
     if not s or s.cancelled or s.ambiguous then return end
     local current = GetTradePartnerFullName()
     if current and not FG:SamePlayer(current, s.partner) then
+        -- The next trade can replace the unit before this accepted one reports completion.
+        if HasAcceptance(s) then return end
         s.wrongPartner = true
         self:AbortTradeFill(s)
     end
@@ -646,6 +699,9 @@ function Trade:OnTradeShow()
     self._tradeSeq = self._tradeSeq + 1
     local seq = self._tradeSeq
     local partner = GetTradePartnerFullName()
+    if not partner and not FG.simMode and self._intent and now - (self._intent.ts or 0) <= INTENT_TTL then
+        FG:PrintError("Could not identify your trade partner. This trade will not be recorded. Cancel it and open the trade again.")
+    end
     local ctx = not FG.simMode and self:ResolveTradeContext(partner)
     self._intent = nil -- Consume intent on trade open
 
@@ -676,7 +732,7 @@ function Trade:OnTradeShow()
         return
     end
 
-    local wantsFill = (ctx.autoFillCopper or 0) > 0 and FG:GetSetting("autoFillTrade", true)
+    local wantsFill = (ctx.autoFillCopper or 0) > 0 and FG:GetSetting("autoFillTrade", true) and not IsFillBlocked()
     self:ShowBannerCtx(self.active, wantsFill and "PENDING" or ((ctx.autoFillCopper or 0) > 0 and "MANUAL" or "INFO"))
 
     if wantsFill then
@@ -863,7 +919,10 @@ function Trade:OpenTradeWithPlayer(fullName, intentRole, intentAmount)
         return false
     end
 
-    if CheckInteractDistance and not CheckInteractDistance(unit, 2) then
+    -- Newer clients block this check in combat, which looks like "out of range".
+    -- Skip it there; the game reports its own error if the trade cannot open.
+    local inCombat = InCombatLockdown and InCombatLockdown()
+    if not inCombat and CheckInteractDistance and not CheckInteractDistance(unit, 2) then
         FG:PrintError(FG:ShortName(norm) .. " is out of trade range — move closer and click Trade again.")
         return false
     end

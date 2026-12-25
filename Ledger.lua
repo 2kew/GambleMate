@@ -566,7 +566,7 @@ function Ledger:BuildMyGuildProfile()
     local cls
     if UnitClass then
         local _, classToken = UnitClass("player")
-        cls = classToken
+        cls = FG:Readable(classToken)
     end
     local played, wins, losses, ties = 0, 0, 0, 0
     local byGame = {}

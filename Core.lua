@@ -3,7 +3,7 @@ local ADDON_NAME, FG = ...
 _G.GambleMate = FG
 
 FG.NAME = "Gamble Mate"
-FG.VERSION = "2.5.2"
+FG.VERSION = "2.6.0"
 FG.PREFIX = "GMATE"
 
 -- Game identifiers
@@ -25,7 +25,7 @@ FG.GAME_INFO = {
         display = "Tug of War",
         short = "Tug of War",
         tagline = "Even teams · Spam A & D!",
-        icon = "Interface\\Icons\\INV_Misc_Rope_01",
+        icon = "Interface\\Icons\\INV_Misc_Net_01",
         desc = "Pick a side (must be even teams!). When the countdown hits GO, alternate A & D as fast as you can to drag the enemy team into the pit!",
         minPlayers = 2,
         houseGame = false,
@@ -70,7 +70,7 @@ FG.GAME_INFO = {
         display = "Deathroll",
         short = "Deathroll",
         tagline = "Roll a 1 and you're out",
-        icon = "Interface\\Icons\\INV_Misc_Bone_Skull_01",
+        icon = "Interface\\Icons\\INV_Misc_Bone_HumanSkull_01",
         desc = "Roll down to 1. Survivors and winning backers share one pot.",
         minPlayers = 2,
         houseGame = false,
@@ -155,9 +155,9 @@ function FG:PlaySound(key)
         BATTLE_CAST  = SK.IG_SPELLBOOK_OPEN or 829,
         BATTLE_HIT   = SK.PUT_DOWN_SMALL_CHAIN or SK.IG_PVP_UPDATE or 847,
         BATTLE_CRIT  = SK.RAID_WARNING or 8959,
-        BATTLE_PARRY = SK.UI_BAG_SORTING_01 or 1184,
+        BATTLE_PARRY = 1184,
         RACE_SURGE   = SK.IG_ABILITY_PAGE_TURN or 836,
-        RACE_STUMBLE = SK.UI_BAG_SORTING_01 or 1184,
+        RACE_STUMBLE = 1184,
         TUG_TICK     = SK.IG_CHARACTER_INFO_TAB or 841,
         TUG_GO       = SK.RAID_WARNING or 8959,
         WIN          = SK.IG_QUEST_COMPLETE or 878,
@@ -255,6 +255,22 @@ end
 ---------------------------------------------------------------------
 -- Player & Name Utilities
 ---------------------------------------------------------------------
+-- Retail and Forever can hand addons "secret" values during encounters, Mythic+, PvP and in instances.
+-- Comparing, indexing or measuring one is a Lua error, so check at the boundary before touching it.
+function FG:IsSecret(...)
+    if not issecretvalue then return false end
+    for i = 1, select("#", ...) do
+        if issecretvalue((select(i, ...))) then return true end
+    end
+    return false
+end
+
+-- The value itself, or nil while the client keeps it secret.
+function FG:Readable(value)
+    if self:IsSecret(value) then return nil end
+    return value
+end
+
 function FG:GetRealmNameSafe()
     local realm = GetNormalizedRealmName and GetNormalizedRealmName()
     if realm and realm ~= "" then
@@ -265,7 +281,7 @@ function FG:GetRealmNameSafe()
 end
 
 function FG:NormalizeName(name)
-    if not name or name == "" then return nil end
+    if self:IsSecret(name) or not name or name == "" then return nil end
     local s = tostring(name)
     -- Strip WoW color codes and trim surrounding whitespace
     s = s:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
@@ -294,7 +310,7 @@ function FG:NormalizeName(name)
 end
 
 function FG:ShortName(name)
-    if not name or name == "" then return "?" end
+    if self:IsSecret(name) or not name or name == "" then return "?" end
     local s = tostring(name)
     s = s:gsub("|cn[^:]+:", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
     s = s:match("^%s*(.-)%s*$") or ""
@@ -318,6 +334,11 @@ end
 
 function FG:GetMyFullName()
     local name, realm = UnitName("player")
+    if self:IsSecret(name, realm) then
+        name, realm = self._myName, self._myRealm
+    else
+        self._myName, self._myRealm = name, realm
+    end
     if not name then return "Player-" .. self:GetRealmNameSafe() end
     name = name:match("^%s*(.-)%s*$") or name
     if realm and realm ~= "" then
@@ -664,10 +685,15 @@ end
 function FG:GetGroupMembers()
     local members = {}
     local seen = {}
+    local hidden = false
 
     local function addUnit(unit)
         if not UnitExists(unit) then return end
         local name, realm = UnitName(unit)
+        if self:IsSecret(name, realm) then
+            hidden = true
+            return
+        end
         if not name or name == UNKNOWNOBJECT or name == "Unknown" then return end
         local full
         if realm and realm ~= "" then
@@ -678,12 +704,13 @@ function FG:GetGroupMembers()
         if seen[full] then return end
         seen[full] = true
         local _, class = UnitClass(unit)
+        local online = UnitIsConnected(unit)
         table.insert(members, {
             fullName = full,
             shortName = name,
             unit = unit,
-            online = UnitIsConnected(unit) and true or false,
-            class = class,
+            online = (self:IsSecret(online) or online) and true or false,
+            class = self:Readable(class),
         })
     end
 
@@ -717,8 +744,23 @@ function FG:GetGroupMembers()
         for i = 1, count do
             addUnit("party" .. i)
         end
+    else
+        self._lastRoster = nil
     end
 
+    if hidden then
+        -- Someone's name is secret right now, not gone: keep the last known roster so nobody "leaves" the table.
+        for _, m in ipairs(self._lastRoster or {}) do
+            if not seen[m.fullName] then
+                seen[m.fullName] = true
+                table.insert(members, {
+                    fullName = m.fullName, shortName = m.shortName, unit = nil, online = m.online, class = m.class, remembered = true,
+                })
+            end
+        end
+    else
+        self._lastRoster = members
+    end
     return members
 end
 
@@ -765,6 +807,12 @@ function FG:ResolveGroupName(targetName)
         return member.fullName
     end
     return self:NormalizeName(targetName)
+end
+
+-- Before taking a bet: a remembered name only shows who was here before names became secret.
+function FG:IsPlayerVerifiedInGroup(targetName)
+    local _, member = self:FindGroupUnitByName(targetName)
+    return member ~= nil and not member.remembered
 end
 
 function FG:IsPlayerInGroup(targetName)
@@ -892,27 +940,43 @@ function FG:FormatMoneyPlain(copper, showSign)
     return str
 end
 
--- Parses "10", "10.5", "10g", "5g 25s", "50s", "1g 20s 5c" -> copper integer
+FG.MAX_COPPER = 99999999999 -- Largest amount any client can hold: 9,999,999g 99s 99c
+
+local function ClampCopper(copper)
+    if copper ~= copper then return 0 end
+    return math.min(FG.MAX_COPPER, math.max(0, math.floor(copper + 0.5)))
+end
+
+-- Parses "10", "10.5", "1,500g", "10g", "5g 25s", "50s", "1g 20s 5c" -> copper integer
 function FG:ParseGoldInput(text)
     if type(text) == "number" then
-        return math.max(0, math.floor(text * 10000 + 0.5))
+        return ClampCopper(text * 10000)
     end
     if type(text) ~= "string" then return 0 end
     local trimmed = text:match("^%s*(.-)%s*$"):lower()
     if trimmed == "" then return 0 end
 
+    -- Drop thousands separators: "1,500g" must not read as 500g
+    local n
+    repeat trimmed, n = trimmed:gsub("(%d),(%d%d%d)%f[%D]", "%1%2") until n == 0
+
     -- Plain number means gold (e.g. "10" -> 10g, "2.5" -> 2g 50s)
     local numOnly = tonumber(trimmed)
     if numOnly then
-        return math.max(0, math.floor(numOnly * 10000 + 0.5))
+        return ClampCopper(numOnly * 10000)
     end
 
-    local g = tonumber(trimmed:match("(%d+%.?%d*)%s*g")) or 0
-    local s = tonumber(trimmed:match("(%d+%.?%d*)%s*s")) or 0
-    local c = tonumber(trimmed:match("(%d+)%s*c")) or 0
-
-    local total = math.floor(g * 10000 + s * 100 + c + 0.5)
-    return math.max(0, total)
+    -- Read each unit once. Anything left over ("1,5g", "1 500g") is unclear, so reject it
+    -- instead of betting a different amount than the player typed.
+    local total = 0
+    for _, unit in ipairs({ { "(%d+%.?%d*)%s*g[old]*", 10000 }, { "(%d+%.?%d*)%s*s[ilver]*", 100 }, { "(%d+)%s*c[oper]*", 1 } }) do
+        trimmed = trimmed:gsub(unit[1], function(amount)
+            total = total + (tonumber(amount) or 0) * unit[2]
+            return " "
+        end, 1)
+    end
+    if trimmed:find("%S") then return 0 end
+    return ClampCopper(total)
 end
 
 ---------------------------------------------------------------------
@@ -1161,12 +1225,16 @@ function FG:ToggleSimCombat(forceState)
     self:EvaluateCombatState(true)
 end
 
+local function IsUnitFighting(unit)
+    return FG:Readable(UnitAffectingCombat(unit)) and true or false
+end
+
 -- Detects whether YOU, any table member, or any nearby visible party/raid member is currently in combat.
 function FG:FindGroupCombatant()
     if self.simMode and self._simCombatActive then
         return "Thrall Doomhammer-SimBot"
     end
-    if self._playerInCombat or (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and UnitAffectingCombat("player")) then
+    if self._playerInCombat or (InCombatLockdown and InCombatLockdown()) or (UnitAffectingCombat and IsUnitFighting("player")) then
         return self:GetMyFullName()
     end
     if not UnitAffectingCombat or not self:IsInRealGroup() then
@@ -1179,7 +1247,7 @@ function FG:FindGroupCombatant()
             local p = self.Games.state.players[i]
             if p and p.name and not self:IsMe(p.name) then
                 local unit = self:FindGroupUnitByName(p.name)
-                if unit and UnitAffectingCombat(unit) then
+                if unit and IsUnitFighting(unit) then
                     return p.name
                 end
             end
@@ -1191,7 +1259,8 @@ function FG:FindGroupCombatant()
         local n = GetNumGroupMembers and GetNumGroupMembers() or 0
         for i = 1, n do
             local u = "raid" .. i
-            if UnitExists(u) and not UnitIsUnit(u, "player") and (not UnitIsVisible or UnitIsVisible(u)) and UnitAffectingCombat(u) then
+            -- Your own raid unit needs no exclusion: your combat was ruled out above.
+            if UnitExists(u) and (not UnitIsVisible or FG:Readable(UnitIsVisible(u))) and IsUnitFighting(u) then
                 local nm = self:NormalizeName(GetUnitName and GetUnitName(u, true) or UnitName(u))
                 if nm then return nm end
             end
@@ -1200,7 +1269,7 @@ function FG:FindGroupCombatant()
         local n = GetNumSubgroupMembers and GetNumSubgroupMembers() or 4
         for i = 1, n do
             local u = "party" .. i
-            if UnitExists(u) and (not UnitIsVisible or UnitIsVisible(u)) and UnitAffectingCombat(u) then
+            if UnitExists(u) and (not UnitIsVisible or FG:Readable(UnitIsVisible(u))) and IsUnitFighting(u) then
                 local nm = self:NormalizeName(GetUnitName and GetUnitName(u, true) or UnitName(u))
                 if nm then return nm end
             end
@@ -1321,6 +1390,7 @@ coreFrame:SetScript("OnEvent", function(_, event, arg1)
         FG._playerInCombat = false
         FG:EvaluateCombatState(false)
     elseif event == "UNIT_FLAGS" then
+        if FG:IsSecret(arg1) then return end
         if arg1 == "player" or (type(arg1) == "string" and (arg1:sub(1, 5) == "party" or arg1:sub(1, 4) == "raid")) then
             if FG:IsHideOnCombat() or FG._inCombatState then
                 FG:EvaluateCombatState(false)

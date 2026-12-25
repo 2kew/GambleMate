@@ -194,11 +194,12 @@ Games.TUG_BOT_MODELS = {
     { displayId = 4527,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\INV_BannerPVP_01" }, -- Thrall
     { displayId = 5566,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\INV_BannerPVP_02" }, -- Bolvar
     { displayId = 2970,  camScale = 0.90, posZ = -0.05, icon = "Interface\\Icons\\Spell_Frost_FrostBolt02" }, -- Jaina
-    { displayId = 11657, camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Ability_Marksmanship" }, -- Sylvanas
+    -- Retail no longer has the Classic Sylvanas display.
+    { displayId = (GetBuildInfo and (tonumber((select(4, GetBuildInfo()))) or 0) >= 100000) and 28213 or 11657, camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Ability_Marksmanship" }, -- Sylvanas
     { displayId = 3597,  camScale = 0.96, posZ = -0.06, icon = "Interface\\Icons\\Ability_Warrior_ShieldBash" }, -- Magni
     { displayId = 7274,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Spell_Arcane_StarFire" }, -- Tyrande
     { displayId = 4307,  camScale = 1.06, posZ = -0.08, icon = "Interface\\Icons\\Ability_WarStomp" }, -- Cairne
-    { displayId = 4526,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Ability_Whirlwind" }, -- Herod
+    { displayId = 4526,  camScale = 0.92, posZ = -0.05, icon = "Interface\\Icons\\Ability_Whirlwind" }, -- Troll
 }
 
 function Games:GetTugBotModel(fullName)
@@ -1240,12 +1241,15 @@ Games.closingCashoutMode = false
 
 local function BuildRollPattern()
     local tmpl = _G.RANDOM_ROLL_RESULT or "%s rolls %d (%d-%d)"
+    -- Korean picks a particle with a "|1a;b;" escape, which may arrive raw or already resolved.
+    tmpl = tmpl:gsub("|1[^;]*;[^;]*;", "\1")
     -- Handle both standard (%s/%d) and positional (%1$s/%2$d) WoW global strings cleanly!
     local pat = tmpl:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
     pat = pat:gsub("%%%%%d+%%%$s", "(.+)")
     pat = pat:gsub("%%%%s", "(.+)")
     pat = pat:gsub("%%%%%d+%%%$d", "([%%d,]+)")
     pat = pat:gsub("%%%%d", "([%%d,]+)")
+    pat = pat:gsub("\1", ".-")
     return "^" .. pat .. "$"
 end
 
@@ -1857,7 +1861,7 @@ function Games:DepositToBank(playerName, copperReceived, note)
 end
 
 function Games:OnInboundWhisper(msg, sender)
-    if FG.simMode then return end
+    if FG.simMode or FG:IsSecret(msg, sender) then return end
     if not self:IsHost() or not self:HasActiveSession() then return end
     local lower = tostring(msg or ""):lower()
     if not (lower:find("cash out", 1, true) or lower:find("cashout", 1, true) or lower:match("^%s*cash%s*$") or lower:find("withdraw", 1, true)) then
@@ -2296,7 +2300,7 @@ function Games:HostChangeBuyIn(newBetCopper)
         FG:PrintError("Minimum buy-in is 1s.")
         return false
     end
-    if newBetCopper > 10000000000 then newBetCopper = 10000000000 end
+    if newBetCopper > FG.MAX_COPPER then newBetCopper = FG.MAX_COPPER end
 
     local oldBet = self.state.betCopper or 0
     if newBetCopper == oldBet then return true end
@@ -2636,6 +2640,10 @@ local function IsCurrentGroupPlayer(name)
     return name ~= nil and (FG.simMode or FG:IsMe(name) or FG:IsPlayerInGroup(name))
 end
 
+local function CanTakeBetFrom(name)
+    return name ~= nil and (FG.simMode or FG:IsMe(name) or FG:IsPlayerVerifiedInGroup(name))
+end
+
 local function LacksHoldemTurnSeq(st, p)
     return not FG.simMode and st.game == FG.GAMES.POKER and not FG:SamePlayer(p.name, st.host) and p._legacyNoTurnSeq
 end
@@ -2647,7 +2655,7 @@ function Games:GetReadyPlayers(includeUndecided)
     for i = 1, #(self.state.players or {}) do
         local p = self.state.players[i]
         -- Anyone who voted Cash Out or Sit Out steps out of this round cleanly!
-        if (self:IsConfirmed(p) or (includeUndecided and p.nextVote == "")) and IsCurrentGroupPlayer(p.name)
+        if (self:IsConfirmed(p) or (includeUndecided and p.nextVote == "")) and CanTakeBetFrom(p.name)
             and not LacksHoldemTurnSeq(self.state, p) then
             local available = isAuthority and self:GetAvailablePlayerBankCopper(p.name) or (p.bankCopper or 0)
             local hasStack = p.name == self.state.host or available >= entry
@@ -3602,7 +3610,7 @@ function Games:LaunchPlayingRound(isContinue)
         local p = self.state.players[i]
         local isHostSelf = (p.name == self.state.host)
         local available = isHostSelf and self:GetHostBankrollCopper() or self:GetAvailablePlayerBankCopper(p.name)
-        if self:IsConfirmed(p) and IsCurrentGroupPlayer(p.name) and not LacksHoldemTurnSeq(self.state, p)
+        if self:IsConfirmed(p) and CanTakeBetFrom(p.name) and not LacksHoldemTurnSeq(self.state, p)
             and (isHostSelf or available >= entry) and
             (p.role ~= "RAIL" or confirmedSeats[p.backTarget]) then
             -- Debit round entry (buy-in or Hold'em ante) directly from Table Bank!
@@ -3959,7 +3967,14 @@ function Games:OnSystemChatRoll(msg)
     if self:IsCombatPaused() then return end
     if not self:IsAuthority() or self.state.phase ~= FG.PHASE.PLAYING then return end
     if self.state.game ~= FG.GAMES.DICE and self.state.game ~= FG.GAMES.DEATHROLL then return end
-    if issecretvalue and issecretvalue(msg) then return end
+    if FG:IsSecret(msg) then
+        -- Can't tell whose roll this is, or whether it is one. Never guess.
+        if self._hiddenRollNotice ~= self.state.sessionId then
+            self._hiddenRollNotice = self.state.sessionId
+            FG:PrintError("WoW is hiding chat here, so /roll results can't be read. Roll again after leaving the dungeon, raid, or PvP match.")
+        end
+        return
+    end
 
     -- Strip WoW color codes (hex & named |cn), player hyperlinks, textures, atlases, & whitespace
     local clean = tostring(msg or "")
@@ -4883,14 +4898,15 @@ function Games:HandleTugPull(sender, count, sid)
     if not IsCurrentGroupPlayer(norm) then return end
     local p = self:GetPlayerEntry(norm)
     if not p then return end
-    local n = math.max(0, math.min(5, math.floor(tonumber(count) or 0)))
+    -- One second of pulls: throttled clients combine their clicks into one message.
+    local n = math.max(0, math.min(16, math.floor(tonumber(count) or 0)))
     if n <= 0 then return end
 
     self._tugPullsByPlayer = self._tugPullsByPlayer or {}
     -- Use active physics time so pauses cannot build credit. Bound idle bursts too.
     local elapsed = tg.elapsed or 0
     local earned = math.max(0, elapsed - (p.pullTime or 0)) * 16
-    local budget = math.min(5, (p.pullBudget or 1) + earned)
+    local budget = math.min(16, (p.pullBudget or 1) + earned)
     n = math.min(n, math.floor(budget))
     p.pullBudget, p.pullTime = budget - n, elapsed
     if n <= 0 then return end

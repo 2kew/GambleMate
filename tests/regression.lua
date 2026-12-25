@@ -90,7 +90,7 @@ for file in io.lines("GambleMate.toc") do
     end
 end
 eq(modules,9)
-eq(FG.VERSION, "2.5.2")
+eq(FG.VERSION, "2.6.0")
 eq(read("GambleMate.toc"):match("## Version: ([%d.]+)"), FG.VERSION, "TOC version")
 assert(FG.GAME_INFO.SLOTS.retired and FG.GAME_INFO.BLACKJACK.retired)
 local G,L,C,T = FG.Games,FG.Ledger,FG.Comm,FG.Trade
@@ -646,6 +646,11 @@ advance(10)
 G:HandleTugPull(a,5,sid)
 eq(tg.p2,frozen)
 G.state.paused = false
+tg.ropePos, G._tugPendingDelta1, G._tugPendingDelta2 = 0, 0, 0
+advance(1.05)
+C:DispatchBody(a,"TUG_PULL|"..sid.."|9","PARTY")
+eq(tg.p2,frozen+9,"a throttled second of clicks counts in full")
+tg.ropePos, G._tugPendingDelta1, G._tugPendingDelta2 = 0, 0, 0
 for i=1,10 do advance(0.15) G:HandleTugPull(a,5,sid) end
 assert(tg.p2 <= 1+16*tg.elapsed and tg.p2 > 10)
 print("PASS H8 session-bound cumulative Tug budget and pause")
